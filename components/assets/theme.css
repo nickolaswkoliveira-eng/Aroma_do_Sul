@@ -283,3 +283,17 @@ div[class*="st-key-kpi_"] [data-testid="stMetricValue"] { font-variant-numeric: 
   .panel-kpi { min-height: 110px; }
   .panel-note { font-size: .72rem; }
 }
+
+/* ---- Mapa de mesas ---- */
+.tmap-card { border: 1px solid var(--line); border-left-width: 6px; border-radius: 10px; background: var(--surface);
+  padding: .55rem .7rem; min-height: 5.4rem; }
+.tmap-n { font-weight: 800; font-size: 1.05rem; color: var(--ink); }
+.tmap-s { font-weight: 700; font-size: .82rem; margin-top: .1rem; }
+.tmap-m { font-size: .78rem; color: var(--muted); margin-top: .2rem; }
+.tmap-livre { border-left-color: #B9AFA3; background: #FBF9F6; } .tmap-livre .tmap-s { color: #6B5E52; }
+.tmap-preparando { border-left-color: #C28A2B; background: #FFF8EA; } .tmap-preparando .tmap-s { color: #8A5E0E; }
+.tmap-servir { border-left-color: #2F7D4A; background: #EAF6EE; box-shadow: 0 0 0 2px rgba(47,125,74,.25); } .tmap-servir .tmap-s { color: #1F6338; }
+.tmap-consumindo { border-left-color: #76583F; background: #F6EFE6; } .tmap-consumindo .tmap-s { color: #5C4330; }
+.tmap-pode-fechar { border-left-color: #A8432F; background: #FCEDE9; } .tmap-pode-fechar .tmap-s { color: #8E2F1D; }
+.tmap-legend { display: flex; flex-wrap: wrap; gap: .4rem .9rem; font-size: .8rem; color: var(--muted); margin: .1rem 0 .6rem; }
+.tmap-dot { display: inline-block; width: .65rem; height: .65rem; border-radius: 50%; margin-right: .3rem; vertical-align: -1px; }
