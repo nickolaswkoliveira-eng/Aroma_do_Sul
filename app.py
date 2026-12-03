@@ -12,6 +12,7 @@ from database.connection import get_session, init_database
 from models.entities import Role, User
 from pages import commands, dashboard
 from pages.registry import enabled_modules, navigation_layout, visible_modules
+from services.stations import ensure_default_stations
 from services.auth import (
     authenticate, can_access, create_user, issue_user_session,
     restore_user_from_session_token,
@@ -117,6 +118,7 @@ def main() -> None:
         session = get_session()
         if not st.session_state.get("_acl_seeded"):
             seed_access_control(session)
+            ensure_default_stations(session)
             st.session_state["_acl_seeded"] = True
     except (SQLAlchemyError, OSError, ValueError) as error:
         if _is_supabase_pause_error(error):

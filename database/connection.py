@@ -96,6 +96,8 @@ def _ensure_runtime_schema(target_engine) -> None:
             "discount_by": "VARCHAR(80) DEFAULT ''",
         },
         "pedidos": {"table_number": "INTEGER"},
+        "produtos": {"requires_preparation": "BOOLEAN", "station_id": "INTEGER"},
+        "itens_pedido": {"requires_preparation": "BOOLEAN DEFAULT TRUE"},
     }
     required_indexes = {
         "comandas": {"ix_comandas_table_number": "table_number"},
