@@ -6,7 +6,8 @@ from pandas.io.formats.style import Styler
 
 from components.layout import flash, metric_card, section_heading
 from database.connection import get_session
-from models.entities import Category, Product, RecipeItem, Stock, StockMovement
+from models.entities import Addon, Category, Product, RecipeItem, Stock, StockMovement
+from services.stations import station_names
 from services.domain import (
     KIND_PREPARED, KIND_READY, KIND_SUPPLY, audit, classify_products, move_stock, purchase_recommendations,
     stock_level,
@@ -138,6 +139,8 @@ def _render_product_registration(session: Session, categories: list[Category], r
         st.warning("Cadastre uma categoria antes de cadastrar produtos.")
         return
     names = [category.name for category in categories]
+    stations, _ = station_names(session)
+    station_choice = None
     default_category = names.index("Insumos") if kind == KIND_SUPPLY and "Insumos" in names else 0
     with st.form(f"inventory.product.form.{kind}", clear_on_submit=True):
         name = st.text_input("Nome", placeholder={"Pronto": "Ex.: Água mineral 500 ml",
@@ -161,6 +164,8 @@ def _render_product_registration(session: Session, categories: list[Category], r
             minimum = minimum_column.number_input("Avisar quando restar", min_value=0.0, step=1.0)
         else:
             st.caption("O custo é calculado pela ficha técnica; você monta os ingredientes logo depois.")
+            if len(stations) > 1:
+                station_choice = st.selectbox("Estação de preparo", list(stations.values()))
         with st.expander("Opções avançadas"):
             custom_code = st.text_input("Código (deixe em branco para gerar automaticamente)")
             if kind == KIND_READY:
@@ -183,6 +188,7 @@ def _render_product_registration(session: Session, categories: list[Category], r
             code=custom_code or _next_product_code(session, CODE_PREFIX[kind]), name=name, category_id=category.id,
             unit=unit, cost_price=cost, sale_price=price,
             requires_preparation={KIND_READY: False, KIND_PREPARED: True, KIND_SUPPLY: None}[kind],
+            station_id=next((sid for sid, label in stations.items() if label == station_choice), None),
         )
         session.add(product)
         session.flush()
@@ -229,6 +235,12 @@ def _render_product_edit(session: Session, categories: list[Category], responsib
                 "Como é vendido", ["Pronto para venda", "Preparado na hora"], key=f"{key}.kind",
                 default="Preparado na hora" if kinds[product.id] == KIND_PREPARED else "Pronto para venda",
                 help="Pronto: sai direto do estoque, sem passar pela cozinha. Preparado: vai para a cozinha e usa a ficha técnica.")
+        stations, default_station = station_names(session)
+        station_label = None
+        if sellable and sold_as == "Preparado na hora" and len(stations) > 1:
+            current_station = stations.get(product.station_id, default_station)
+            station_label = persistent_selectbox("Estação de preparo", list(stations.values()),
+                                                 key=f"{key}.station", default=current_station)
         first, second = st.columns(2)
         with first:
             cost = persistent_number_input("Custo", key=f"{key}.cost", default=float(product.cost_price),
@@ -249,6 +261,8 @@ def _render_product_edit(session: Session, categories: list[Category], responsib
             product.active = active
             if sellable and sale > 0:
                 product.requires_preparation = sold_as == "Preparado na hora"
+            if station_label is not None:
+                product.station_id = next((sid for sid, label in stations.items() if label == station_label), None)
             tracks_own_stock = sale <= 0 or sold_as == "Pronto para venda"
             if stock is None and tracks_own_stock:
                 stock = Stock(product_id=product.id, quantity=0, minimum_quantity=minimum)
@@ -263,6 +277,86 @@ def _render_product_edit(session: Session, categories: list[Category], responsib
             session.commit()
             flash("Produto atualizado.", "✅")
             st.rerun()
+
+
+def _render_addons_tab(session: Session) -> None:
+    """Adicionais: extras cobrados à parte (shot extra, leite vegetal). Sem tamanhos, só nome e preço."""
+    responsible = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
+    st.caption("Extras cobrados à parte, como shot extra ou leite vegetal. Escolha-se no pedido, item a item. "
+               "Se o adicional gasta um insumo, o estoque é baixado junto com o preparo.")
+    addons = session.scalars(select(Addon).order_by(Addon.name)).all()
+    supplies = session.scalars(select(Product).where(Product.sale_price <= 0, Product.active.is_(True))
+                               .order_by(Product.name)).all()
+    supplies_by_id = {product.id: product for product in supplies}
+    none_label = "Nenhum (só cobra o preço)"
+
+    if addons:
+        st.dataframe([{
+            "Adicional": addon.name, "Preço": currency(addon.price),
+            "Insumo consumido": (f"{quantity(addon.ingredient_quantity)} {supplies_by_id[addon.ingredient_id].unit} de "
+                                 f"{supplies_by_id[addon.ingredient_id].name}") if addon.ingredient_id in supplies_by_id else "—",
+            "Situação": "Ativo" if addon.active else "Inativo",
+        } for addon in addons], width="stretch", hide_index=True)
+    else:
+        st.info("Nenhum adicional cadastrado ainda.")
+
+    st.subheader("Novo adicional")
+    with st.form("inventory.addon.form", clear_on_submit=True):
+        name = st.text_input("Nome", placeholder="Ex.: Shot extra")
+        price = st.number_input("Preço (R$)", min_value=0.0, step=0.5, format="%.2f")
+        supply_column, amount_column = st.columns([3, 2])
+        supply_label = supply_column.selectbox("Insumo consumido (opcional)", [none_label, *[
+            f"{product.name} ({product.unit})" for product in supplies]])
+        amount = amount_column.number_input("Quantidade por unidade", min_value=0.0, step=0.001, format="%.3f")
+        submitted = st.form_submit_button("Cadastrar adicional", type="primary")
+    if submitted:
+        clean = name.strip()
+        supply = next((product for product in supplies if f"{product.name} ({product.unit})" == supply_label), None)
+        if not clean:
+            st.error("Informe o nome.")
+        elif session.scalar(select(Addon.id).where(func.lower(Addon.name) == clean.lower())):
+            st.error("Já existe um adicional com esse nome.")
+        elif supply is not None and amount <= 0:
+            st.error("Informe a quantidade de insumo consumida por unidade.")
+        else:
+            session.add(Addon(name=clean, price=price, ingredient_id=supply.id if supply else None,
+                              ingredient_quantity=amount if supply else 0))
+            audit(session, "Adicional cadastrado", f"{clean} · {currency(price)}", responsible)
+            session.commit()
+            flash(f"Adicional {clean} cadastrado.", "➕")
+            st.rerun()
+
+    if addons:
+        with st.expander("Editar adicional"):
+            by_id = {addon.id: addon for addon in addons}
+            selected_id = st.selectbox("Adicional", list(by_id), format_func=lambda value: by_id[value].name,
+                                       key="inventory.addon.edit")
+            addon = by_id[selected_id]
+            key = f"inventory.addon.edit.{addon.id}"
+            new_price = st.number_input("Preço (R$)", min_value=0.0, step=0.5, format="%.2f",
+                                        value=float(addon.price), key=f"{key}.price")
+            options = [none_label, *[f"{product.name} ({product.unit})" for product in supplies]]
+            current = next((f"{product.name} ({product.unit})" for product in supplies
+                            if product.id == addon.ingredient_id), none_label)
+            new_supply = st.selectbox("Insumo consumido", options, index=options.index(current), key=f"{key}.supply")
+            new_amount = st.number_input("Quantidade por unidade", min_value=0.0, step=0.001, format="%.3f",
+                                         value=float(addon.ingredient_quantity), key=f"{key}.amount")
+            active = st.checkbox("Ativo (aparece no pedido)", value=addon.active, key=f"{key}.active")
+            if st.button("Salvar adicional", type="primary", key=f"{key}.save"):
+                supply = next((product for product in supplies if f"{product.name} ({product.unit})" == new_supply), None)
+                if supply is not None and new_amount <= 0:
+                    st.error("Informe a quantidade de insumo consumida por unidade.")
+                else:
+                    previous = float(addon.price)
+                    addon.price, addon.active = new_price, active
+                    addon.ingredient_id = supply.id if supply else None
+                    addon.ingredient_quantity = new_amount if supply else 0
+                    if previous != new_price:
+                        audit(session, "Preço de adicional alterado",
+                              f"{addon.name}: {previous:.2f} → {new_price:.2f}", responsible)
+                    session.commit()
+                    flash("Adicional atualizado. Pedidos já feitos mantêm o preço da época.", "✅")
+                    st.rerun()
 
 
 def _render_products_tab(session: Session) -> None:
@@ -314,7 +408,7 @@ def render(session: Session) -> None:
         else:
             st.info("Sem itens críticos. Registre movimentações para melhorar previsões de compra.")
     st.write("")
-    tabs = st.tabs(["Posição", "Movimentar", "Produtos", "Ficha técnica", "Sugestão de compra"])
+    tabs = st.tabs(["Posição", "Movimentar", "Produtos", "Ficha técnica", "Adicionais", "Sugestão de compra"])
     with tabs[0]:
         if rows:
             data = []
@@ -382,6 +476,8 @@ def render(session: Session) -> None:
     with tabs[3]:
         _render_recipe_tab()
     with tabs[4]:
+        _render_addons_tab(session)
+    with tabs[5]:
         st.caption("Cálculo com saídas/perdas dos últimos 7 dias, comparadas aos 7 dias anteriores. Meta de cobertura: 14 dias.")
         suggestions = [item for item in recommendations if item["needs_action"]]
         if suggestions:

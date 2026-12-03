@@ -4,7 +4,7 @@ import streamlit as st
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from components.layout import section_heading
+from components.layout import flash, section_heading
 from config import (
     APP_TIMEZONE, BACKUP_DIRECTORY, BACKUP_RETENTION_COUNT, DATABASE_URL,
     DEMO_DATABASE_URL, MODULO_DRE, MODULO_FINANCEIRO, MODULO_INTELIGENCIA,
@@ -12,9 +12,10 @@ from config import (
     MODO_DEMONSTRACAO,
 )
 from database.connection import demo_engine, engine
-from models.entities import Audit, Category, DemoRecord, Order, Product, User
+from models.entities import Audit, Category, DemoRecord, Order, Product, Station, User
 from services.auth import verify_password
 from services.manager_pin import has_manager_pin, set_manager_pin
+from services.stations import add_station, products_in_station, rename_station, set_station_active
 from services.data_reset import (
     RESET_CONFIRMATION_PHRASE, build_backup_download, clear_all_data, count_resettable_records,
 )
@@ -177,6 +178,45 @@ def _render_homologation(session) -> None:
             st.session_state.pop("settings.demo_backup_download", None)
         except (SQLAlchemyError, OSError, ValueError, sqlite3.Error) as error:
             st.error(f"Não foi possível importar o backup: {error}")
+
+
+def _render_stations(session) -> None:
+    st.subheader("Estações de preparo")
+    with st.expander("Nomes e uso das estações (Cozinha, Café…)"):
+        st.caption(
+            "Cada item preparado sai de uma estação, e a tela Cozinha ganha um filtro por estação. "
+            "Os nomes são livres: renomeie como preferir. Produto sem estação usa a primeira da lista."
+        )
+        stations = session.scalars(select(Station).order_by(Station.position, Station.id)).all()
+        for station in stations:
+            name_column, count_column, state_column = st.columns([3, 2, 2], vertical_alignment="center")
+            new_name = name_column.text_input("Nome", value=station.name, key=f"settings.station.name.{station.id}",
+                                              label_visibility="collapsed")
+            count_column.caption(f"{products_in_station(session, station)} produto(s)")
+            if new_name.strip() != station.name:
+                if state_column.button("Salvar nome", key=f"settings.station.save.{station.id}"):
+                    try:
+                        rename_station(session, station, new_name)
+                        flash("Estação renomeada.", "✏️")
+                        st.rerun()
+                    except ValueError as error:
+                        st.error(str(error))
+            else:
+                active = state_column.toggle("Ativa", value=station.active, key=f"settings.station.active.{station.id}")
+                if active != station.active:
+                    try:
+                        set_station_active(session, station, active)
+                        st.rerun()
+                    except ValueError as error:
+                        st.error(str(error))
+        new_station = st.text_input("Nova estação", key="settings.station.new", placeholder="Ex.: Chapa, Sobremesas")
+        if st.button("Adicionar estação", key="settings.station.add"):
+            try:
+                add_station(session, new_station)
+                flash("Estação criada.", "➕")
+                st.rerun()
+            except ValueError as error:
+                st.error(str(error))
 
 
 def _render_manager_pin(session) -> None:
@@ -383,6 +423,7 @@ def render(session) -> None:
             )
     if MODO_DEMONSTRACAO:
         _render_homologation(session)
+    _render_stations(session)
     _render_manager_pin(session)
     _render_data_reset(session)
     st.subheader("Auditoria recente")

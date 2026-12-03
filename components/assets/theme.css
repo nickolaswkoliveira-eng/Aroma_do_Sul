@@ -165,8 +165,33 @@ div[class*="st-key-module_card_"]:hover { background: #FCFAF7; border-color: var
 .age-ok { color: #315D3B; background: #E8F3EA; }
 .age-warn { color: #7C5200; background: #FFF3D7; }
 .age-late { color: #8E332A; background: #FCE8E5; }
-div[class*="st-key-kitchen_order_"] { border: 1px solid var(--line); border-radius: 10px; padding: .8rem; background: var(--surface); margin-bottom: .6rem; transition: box-shadow .16s ease, border-color .16s ease; }
-div[class*="st-key-kitchen_order_"]:hover { border-color: var(--accent); box-shadow: 0 6px 16px rgba(48, 37, 29, .08); }
+/* ---- Cozinha: cartões estilo comanda ---- */
+div[class*="st-key-kitchen_order_"] { border: 1px solid var(--line); border-left: 6px solid #3F6B52; border-radius: 12px; padding: .85rem .95rem; background: var(--surface); margin-bottom: .75rem; transition: box-shadow .16s ease, border-color .16s ease; }
+div[class*="st-key-kitchen_order_"]:hover { box-shadow: 0 6px 16px rgba(48, 37, 29, .10); }
+div[class*="st-key-kitchen_order_"][class*="_warn_"] { border-left-color: #D9A441; background: #FFFCF4; }
+div[class*="st-key-kitchen_order_"][class*="_late_"] { border-left-color: #B3402F; background: #FFF7F5; }
+.kcol-title { color: var(--espresso); font-weight: 700; font-size: 1.05rem; margin: .2rem 0 .6rem; display: flex; align-items: center; gap: .5rem; }
+.kanban-count { background: var(--espresso); color: #fff; border-radius: 999px; padding: .05rem .55rem; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.kstats { display: flex; flex-wrap: wrap; gap: .45rem; margin: .1rem 0 .9rem; }
+.kstat { background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: .2rem .75rem; font-size: .78rem; color: var(--muted); }
+.kstat b { color: var(--espresso); font-variant-numeric: tabular-nums; }
+.kcard-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.kcard-id { color: var(--espresso); font-size: 1.35rem; font-weight: 750; letter-spacing: -.02em; }
+.kcard-table { color: var(--accent); font-size: 1rem; font-weight: 650; }
+.kcard-age { font-size: .85rem; margin-left: 0; }
+.kcard-new { background: #B3402F; color: #fff; border-radius: 6px; padding: .05rem .4rem; font-size: .65rem; font-weight: 800; letter-spacing: .06em; vertical-align: middle; animation: aroma-in .3s ease-out both; }
+.kcard-customer { color: var(--muted); font-size: .82rem; margin: .1rem 0 .35rem; }
+.kcard-items { list-style: none; margin: .4rem 0; padding: 0; }
+.kcard-items li { padding: .3rem 0; border-top: 1px dashed var(--line); }
+.kcard-items li:first-child { border-top: 0; }
+.kcard-qty { color: var(--espresso); font-weight: 800; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.kcard-name { color: var(--ink); font-weight: 650; font-size: 1.05rem; }
+.kcard-station { background: #F2EBE2; color: var(--accent); border-radius: 6px; padding: .02rem .4rem; font-size: .68rem; font-weight: 700; margin-left: .3rem; vertical-align: middle; }
+.kcard-addon { color: #3F6B52; font-weight: 700; font-size: .88rem; margin-top: .15rem; }
+.kcard-note { background: #FFF3D7; color: #6B4700; border-radius: 6px; padding: .2rem .5rem; font-size: .84rem; font-weight: 600; margin-top: .25rem; }
+.kcard-note--order { margin: .35rem 0; }
+.kcard-ready { background: #EEF3FA; color: #2F4A73; border-radius: 6px; padding: .25rem .5rem; font-size: .8rem; margin: .4rem 0; }
+.kcard-foot { color: var(--muted); font-size: .72rem; margin-top: .5rem; }
 .attention-row { color: var(--ink); font-weight: 600; padding: .55rem .8rem; border-left: 3px solid #D9A441; background: #FFF8E8; border-radius: 6px; }
 div[class*="st-key-kpi_"] { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem; transition: border-color .16s ease, box-shadow .16s ease; }
 div[class*="st-key-kpi_"]:hover { border-color: var(--accent); box-shadow: 0 6px 16px rgba(48, 37, 29, .08); }

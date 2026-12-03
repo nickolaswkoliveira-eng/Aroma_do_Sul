@@ -1,28 +1,32 @@
+from dataclasses import dataclass
 from datetime import timedelta
+from html import escape
+
 from sqlalchemy import func, select
 import streamlit as st
 import streamlit.components.v1 as components
 
-from components.layout import flash, metric_card, section_heading
+from components.layout import flash, section_heading
 from database.connection import get_session
-from models.entities import Order, OrderItem, Product
+from models.entities import Customer, Order, OrderItem, OrderItemAddon, Product
 from services.domain import update_order_status
+from services.stations import resolve_station_name, station_names
 from utils.clock import local_now, local_today
-from utils.session_state import persistent_toggle
+from utils.session_state import persistent_segmented_control, persistent_toggle
 
 TV_MODE_STYLE = """
 <style>
 div[class*="st-key-top_navigation"],
-div[class*="st-key-top_navigation_mobile"] { display: none !important; }
+div[class*="st-key-top_navigation_mobile"],
+div[class*="st-key-bottom_navigation"] { display: none !important; }
 div[data-testid="stMainBlockContainer"] { max-width: none; padding: .75rem 1.5rem 1.5rem; }
-div[data-testid="stMainBlockContainer"] [data-testid="stMetricValue"] { font-size: 2rem; }
-div[data-testid="stMainBlockContainer"] [data-testid="stMetricLabel"] { font-size: 1rem; }
-div[data-testid="stMainBlockContainer"] .panel-kpi { min-height: 160px; }
-div[data-testid="stMainBlockContainer"] .panel-label { font-size: 1rem; }
-div[data-testid="stMainBlockContainer"] .panel-value { font-size: 2rem; }
-div[class*="st-key-kitchen_order_"] { min-height: 190px; border: 1px solid #BBA58E; border-radius: 12px; padding: 1rem; margin-bottom: .75rem; }
-div[data-testid="stMainBlockContainer"] h4 { font-size: 1.35rem; }
-div[data-testid="stMainBlockContainer"] div.stButton > button { min-height: 3.2rem; font-size: 1.1rem; }
+div[data-testid="stMainBlockContainer"] .kcard-id { font-size: 2rem; }
+div[data-testid="stMainBlockContainer"] .kcard-table { font-size: 1.4rem; }
+div[data-testid="stMainBlockContainer"] .kcard-name { font-size: 1.45rem; }
+div[data-testid="stMainBlockContainer"] .kcard-qty { font-size: 1.45rem; }
+div[data-testid="stMainBlockContainer"] .kcard-age { font-size: 1.2rem; }
+div[data-testid="stMainBlockContainer"] .kcol-title { font-size: 1.5rem; }
+div[data-testid="stMainBlockContainer"] div.stButton > button { min-height: 3.4rem; font-size: 1.15rem; }
 @media (max-width: 900px) {
   div[data-testid="stMainBlockContainer"] [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
   div[data-testid="stMainBlockContainer"] [data-testid="stColumn"] { flex: 1 1 calc(50% - 1rem) !important; }
@@ -30,29 +34,102 @@ div[data-testid="stMainBlockContainer"] div.stButton > button { min-height: 3.2r
 </style>
 """
 
+NEXT_STATUS = {"Recebido": "Em preparo", "Em preparo": "Pronto", "Pronto": "Entregue", "Entregue": "Finalizado"}
+BUTTON_LABEL = {"Em preparo": "▶  Iniciar preparo", "Pronto": "✔  Pedido pronto",
+                "Entregue": "Marcar entregue", "Finalizado": "Finalizar pedido"}
+FLASH_ICON = {"Em preparo": "🔥", "Pronto": "✅", "Entregue": "📦", "Finalizado": "🏁"}
+BOARD_COLUMNS = ("Recebido", "Em preparo", "Pronto")
+ALL_STATIONS = "Todas"
+
+
+@dataclass(frozen=True)
+class Line:
+    quantity: int
+    name: str
+    notes: str
+    prepared: bool
+    station: str
+    addons: tuple[str, ...] = ()
+
 
 def _minutes_label(minutes: float | None) -> str:
     if minutes is None:
-        return "Sem dados"
+        return "—"
     if 0 < minutes < 1:
         return "<1 min"
     return f"{minutes:.0f} min"
 
 
-def _load_order_items_map(session, order_ids: list[int]) -> tuple[dict[int, list[OrderItem]], dict[int, Product]]:
+def _load_lines(session, order_ids: list[int]) -> dict[int, list[Line]]:
     if not order_ids:
-        return {}, {}
-    items = session.scalars(select(OrderItem).where(OrderItem.order_id.in_(order_ids))).all()
-    items_by_order: dict[int, list[OrderItem]] = {}
-    product_ids: set[int] = set()
-    for item in items:
-        items_by_order.setdefault(item.order_id, []).append(item)
-        product_ids.add(item.product_id)
-    products_by_id = {
-        product.id: product
-        for product in session.scalars(select(Product).where(Product.id.in_(product_ids))).all()
-    } if product_ids else {}
-    return items_by_order, products_by_id
+        return {}
+    names, default = station_names(session)
+    rows = session.execute(
+        select(OrderItem.id, OrderItem.order_id, OrderItem.quantity, OrderItem.notes, OrderItem.requires_preparation,
+               Product.name, Product.station_id)
+        .join(Product, Product.id == OrderItem.product_id)
+        .where(OrderItem.order_id.in_(order_ids)).order_by(OrderItem.id)
+    ).all()
+    addons: dict[int, list[str]] = {}
+    for item_id, addon_name in session.execute(
+            select(OrderItemAddon.order_item_id, OrderItemAddon.name)
+            .where(OrderItemAddon.order_item_id.in_([row.id for row in rows])).order_by(OrderItemAddon.id)):
+        addons.setdefault(item_id, []).append(addon_name)
+    lines: dict[int, list[Line]] = {}
+    for item_id, order_id, quantity, notes, prepared, name, station_id in rows:
+        lines.setdefault(order_id, []).append(
+            Line(quantity, name, notes or "", bool(prepared), resolve_station_name(station_id, names, default),
+                 tuple(addons.get(item_id, ()))))
+    return lines
+
+
+def _clock(order: Order, now, average: float) -> tuple[str, int]:
+    """Urgência (ok/warn/late) e minutos na etapa atual: quanto tempo o pedido espera ali."""
+    if order.status == "Recebido":
+        since, warn, late = order.created_at, 5, 10          # esperando alguém iniciar
+    elif order.status == "Em preparo":
+        since, warn, late = order.started_at or order.created_at, average, average * 1.5
+    elif order.status == "Pronto":
+        since, warn, late = order.ready_at or order.created_at, 3, 6   # esperando retirada
+    else:
+        since, warn, late = order.delivered_at or order.created_at, float("inf"), float("inf")
+    minutes = int((now - since).total_seconds() // 60)
+    return ("late" if minutes >= late else "warn" if minutes >= warn else "ok"), minutes
+
+
+def _timeline(order: Order) -> str:
+    steps = (("Recebido", order.created_at), ("Preparo", order.started_at), ("Pronto", order.ready_at),
+             ("Entregue", order.delivered_at))
+    return " · ".join(f"{label} {moment:%H:%M}" for label, moment in steps if moment)
+
+
+def _card_markup(order: Order, lines: list[Line], customer: str, urgency: str, minutes: int,
+                 station_filter: str, show_station: bool) -> str:
+    table = f"Mesa {order.table_number:02d}" if order.table_number is not None else "Balcão"
+    prepared = [line for line in lines if line.prepared and station_filter in (ALL_STATIONS, line.station)]
+    ready = [line for line in lines if not line.prepared]
+    new_badge = ('<span class="kcard-new">NOVO</span>' if order.status == "Recebido" and minutes < 2 else "")
+    items = "".join(
+        f'<li><span class="kcard-qty">{line.quantity}×</span> <span class="kcard-name">{escape(line.name)}</span>'
+        + (f' <span class="kcard-station">{escape(line.station)}</span>' if show_station else "")
+        + (f'<div class="kcard-addon">＋ {escape(" · ".join(line.addons))}</div>' if line.addons else "")
+        + (f'<div class="kcard-note">{escape(line.notes)}</div>' if line.notes else "")
+        + "</li>"
+        for line in prepared
+    )
+    customer_line = f'<div class="kcard-customer">👤 {escape(customer)}</div>' if customer else ""
+    order_note = f'<div class="kcard-note kcard-note--order">📝 {escape(order.notes)}</div>' if order.notes else ""
+    ready_line = (
+        '<div class="kcard-ready">🥤 Levar do balcão: '
+        + ", ".join(f"{line.quantity}× {escape(line.name)}" for line in ready) + "</div>"
+    ) if ready else ""
+    return (
+        f'<div class="kcard-head"><div><span class="kcard-id">#{order.id}</span> '
+        f'<span class="kcard-table">{table}</span> {new_badge}</div>'
+        f'<span class="age-badge age-{urgency} kcard-age">{minutes} min</span></div>'
+        f'{customer_line}<ul class="kcard-items">{items}</ul>{order_note}{ready_line}'
+        f'<div class="kcard-foot">{escape(_timeline(order))}</div>'
+    )
 
 
 BEEP_SCRIPT = """
@@ -92,88 +169,99 @@ def _announce_new_orders(active: list[Order]) -> None:
         components.html(BEEP_SCRIPT.format(nonce=local_now().isoformat()), height=0)
 
 
-def _render_queue_content(session, responsible: str, show_auto_refresh_caption: bool = False) -> None:
-    now = local_now()
-    today = local_today()
+def _stats_markup(session, now, today) -> tuple[str, float]:
+    recent = session.execute(select(Order.started_at, Order.ready_at, Order.delivered_at).where(
+        Order.created_at >= now - timedelta(days=30), Order.started_at.is_not(None),
+        Order.ready_at.is_not(None))).all()
+    production = [(ready - started).total_seconds() / 60 for started, ready, _ in recent]
+    delivery = [(delivered - ready).total_seconds() / 60 for _, ready, delivered in recent if delivered]
+    average = sum(production) / len(production) if production else 15
+    totals = [(finished - created).total_seconds() / 60 for created, finished in session.execute(
+        select(Order.created_at, Order.finished_at).where(
+            Order.status == "Finalizado", func.date(Order.finished_at) == today)).all()]
+    stats = [
+        ("Produção média", _minutes_label(average if production else None)),
+        ("Até entrega", _minutes_label(sum(delivery) / len(delivery) if delivery else None)),
+        ("Mais rápido hoje", _minutes_label(min(totals) if totals else None)),
+        ("Mais demorado hoje", _minutes_label(max(totals) if totals else None)),
+    ]
+    chips = "".join(f'<span class="kstat"><b>{value}</b> {label}</span>' for label, value in stats)
+    return f'<div class="kstats">{chips}</div>', average
+
+
+def _render_order_card(session, order: Order, lines: list[Line], customer: str, now, average: float,
+                       station_filter: str, show_station: bool, responsible: str, context: str) -> None:
+    urgency, minutes = _clock(order, now, average)
+    with st.container(key=f"kitchen_order_{order.id}_{urgency}_{context}"):
+        st.markdown(_card_markup(order, lines, customer, urgency, minutes, station_filter, show_station),
+                    unsafe_allow_html=True)
+        next_status = NEXT_STATUS.get(order.status)
+        if next_status and st.button(BUTTON_LABEL[next_status], key=f"status_{order.id}", width="stretch",
+                                     type="primary" if order.status != "Entregue" else "secondary"):
+            try:
+                update_order_status(session, order, next_status, responsible)
+                flash(f"Pedido #{order.id}: {next_status}", FLASH_ICON.get(next_status, "✅"))
+                st.rerun()
+            except ValueError as error:
+                st.error(str(error))
+
+
+def _render_queue_content(session, responsible: str, station: str = ALL_STATIONS,
+                          show_auto_refresh_caption: bool = False) -> None:
+    now, today = local_now(), local_today()
     active = session.scalars(
-        select(Order).where(Order.status != "Finalizado").order_by(Order.created_at)
+        select(Order).where(Order.status.notin_(("Finalizado", "Cancelado"))).order_by(Order.created_at)
     ).all()
     _announce_new_orders(active)
-    recent = session.scalars(select(Order).where(
-        Order.created_at >= now - timedelta(days=30),
-        Order.started_at.is_not(None),
-        Order.ready_at.is_not(None),
-    )).all()
-    production_times = [(order.ready_at - order.started_at).total_seconds() / 60 for order in recent]
-    delivery_times = [(order.delivered_at - order.ready_at).total_seconds() / 60 for order in recent if order.delivered_at]
-    average_minutes = sum(production_times) / len(production_times) if production_times else 15
-    delivered_today = session.scalars(
-        select(Order).where(Order.status == "Finalizado", func.date(Order.finished_at) == today)
-    ).all()
-    total_times = [(order.finished_at - order.created_at).total_seconds() / 60 for order in delivered_today]
+    stats, average = _stats_markup(session, now, today)
+    st.markdown(stats, unsafe_allow_html=True)
     if show_auto_refresh_caption:
         st.caption("Atualização automática a cada 8 s")
-    metrics = st.columns(4)
-    with metrics[0]: metric_card("Produção média", _minutes_label(sum(production_times) / len(production_times) if production_times else None), "Últimos 30 dias")
-    with metrics[1]: metric_card("Até entrega", _minutes_label(sum(delivery_times) / len(delivery_times) if delivery_times else None), "Pronto até entregue")
-    with metrics[2]: metric_card("Mais demorado", _minutes_label(max(total_times) if total_times else None), "Concluído hoje")
-    with metrics[3]: metric_card("Mais rápido", _minutes_label(min(total_times) if total_times else None), "Concluído hoje")
-    items_by_order, products_by_id = _load_order_items_map(session, [order.id for order in active])
-    buckets = [("Recebido", {"Recebido"}), ("Em preparo", {"Em preparo"}), ("Pronto", {"Pronto"}), ("Entregue", {"Entregue"})]
-    columns = st.columns(len(buckets))
-    for column, (label, statuses) in zip(columns, buckets):
-        board_orders = [order for order in active if order.status in statuses]
+
+    names, _ = station_names(session)
+    show_station = len(names) > 1 and station == ALL_STATIONS
+    lines_by_order = _load_lines(session, [order.id for order in active])
+    customer_ids = {order.customer_id for order in active if order.customer_id}
+    customers = dict(session.execute(select(Customer.id, Customer.name).where(Customer.id.in_(customer_ids))).all()) \
+        if customer_ids else {}
+
+    def belongs(order: Order) -> bool:
+        return any(line.prepared and station in (ALL_STATIONS, line.station)
+                   for line in lines_by_order.get(order.id, []))
+
+    board = [order for order in active if belongs(order)]
+    columns = st.columns(len(BOARD_COLUMNS))
+    for column, status in zip(columns, BOARD_COLUMNS):
+        orders = [order for order in board if order.status == status]
         with column:
-            st.markdown(f"#### {label} <span class=\"kanban-count\">{len(board_orders)}</span>", unsafe_allow_html=True)
-            if not board_orders:
+            st.markdown(f'<div class="kcol-title">{status} <span class="kanban-count">{len(orders)}</span></div>',
+                        unsafe_allow_html=True)
+            if not orders:
                 st.caption("Nenhum pedido")
-            for order in board_orders:
-                with st.container(key=f"kitchen_order_{order.id}"):
-                    table_label = f"Mesa {order.table_number:02d}" if order.table_number is not None else "Sem mesa"
-                    waited = int((now - order.created_at).total_seconds() // 60)
-                    urgency = "late" if waited >= 20 else "warn" if waited >= 10 else "ok"
-                    st.markdown(
-                        f'**Pedido #{order.id} · {table_label}** <span class="age-badge age-{urgency}">{waited} min</span>',
-                        unsafe_allow_html=True,
-                    )
-                    st.caption(f"Recebido às {order.created_at:%H:%M} · há {int((now - order.created_at).total_seconds() // 60)} min")
-                    for item in items_by_order.get(order.id, []):
-                        product = products_by_id.get(item.product_id)
-                        st.write(f"{item.quantity}× {(product.name if product else 'Produto')}" + (f" · {item.notes}" if item.notes else ""))
-                    if order.notes:
-                        st.caption(order.notes)
-                    timeline = [
-                        ("Recebido", order.created_at), ("Preparo", order.started_at),
-                        ("Pronto", order.ready_at), ("Entregue", order.delivered_at),
-                        ("Finalizado", order.finished_at),
-                    ]
-                    milestones = [f"{name} {timestamp:%H:%M}" for name, timestamp in timeline if timestamp]
-                    if milestones:
-                        st.markdown(f'<div class="order-timeline">{"<br>".join(milestones)}</div>', unsafe_allow_html=True)
-                    if order.started_at and order.status == "Em preparo":
-                        prep_time = (now - order.started_at).total_seconds() / 60
-                        if prep_time > average_minutes * 1.5:
-                            st.warning(f"Preparo acima da média: {prep_time:.0f} min")
-                    next_status = {"Recebido": "Em preparo", "Em preparo": "Pronto", "Pronto": "Entregue", "Entregue": "Finalizado"}.get(order.status)
-                    if next_status:
-                        button_label = {"Em preparo": "Iniciar preparo", "Pronto": "Pedido pronto", "Entregue": "Marcar entregue", "Finalizado": "Finalizar"}[next_status]
-                        if st.button(button_label, key=f"status_{order.id}", type="primary", width="stretch"):
-                            try:
-                                update_order_status(session, order, next_status, responsible)
-                                flash(f"Pedido #{order.id}: {next_status}",
-                                      {"Em preparo": "🔥", "Pronto": "✅", "Entregue": "📦", "Finalizado": "🏁"}.get(next_status, "✅"))
-                                st.rerun()
-                            except ValueError as error:
-                                st.error(str(error))
-    if not active:
-        st.success("Cozinha em dia. Nenhum pedido pendente.")
+            for order in orders:
+                _render_order_card(session, order, lines_by_order.get(order.id, []), customers.get(order.customer_id, ""),
+                                   now, average, station, show_station, responsible, "board")
+
+    delivered = [order for order in board if order.status == "Entregue"]
+    if delivered:
+        with st.expander(f"Entregues, aguardando fechamento ({len(delivered)})", expanded=True):
+            for column, order in zip(st.columns(min(len(delivered), 3)), delivered[:3]):
+                with column:
+                    _render_order_card(session, order, lines_by_order.get(order.id, []), customers.get(order.customer_id, ""),
+                                       now, average, station, show_station, responsible, "done")
+            for order in delivered[3:]:
+                _render_order_card(session, order, lines_by_order.get(order.id, []), customers.get(order.customer_id, ""),
+                                   now, average, station, show_station, responsible, "done")
+    if not board:
+        st.success("Cozinha em dia. Nenhum pedido pendente." if station == ALL_STATIONS
+                   else f"{station} em dia. Nenhum pedido pendente nesta estação.")
 
 
 @st.fragment(run_every="8s")
-def _render_queue(tv_mode: bool, responsible: str) -> None:
+def _render_queue(tv_mode: bool, responsible: str, station: str = ALL_STATIONS) -> None:
     session = get_session()
     try:
-        _render_queue_content(session, responsible, show_auto_refresh_caption=True)
+        _render_queue_content(session, responsible, station, show_auto_refresh_caption=True)
     finally:
         session.close()
 
@@ -181,22 +269,25 @@ def _render_queue(tv_mode: bool, responsible: str) -> None:
 def _render_compact_status(session) -> None:
     now = local_now()
     active = session.scalars(
-        select(Order).where(Order.status != "Finalizado").order_by(Order.created_at)
+        select(Order).where(Order.status.notin_(("Finalizado", "Cancelado"))).order_by(Order.created_at)
     ).all()
     if not active:
         st.success("Nenhum pedido em andamento.")
         return
-    items_by_order, products_by_id = _load_order_items_map(session, [order.id for order in active])
+    lines_by_order = _load_lines(session, [order.id for order in active])
     icons = {"Recebido": "🕐", "Em preparo": "🔥", "Pronto": "✅", "Entregue": "📦"}
     for order in active:
-        table_label = f"Mesa {order.table_number:02d}" if order.table_number is not None else "Sem mesa"
-        with st.container(key=f"kitchen_order_{order.id}"):
-            minutes = int((now - order.created_at).total_seconds() // 60)
-            st.markdown(f"**{icons.get(order.status, '')} {order.status}** · #{order.id} · {table_label} · {minutes} min")
-            st.caption(", ".join(
-                f"{item.quantity}× {products_by_id[item.product_id].name if item.product_id in products_by_id else 'Produto'}"
-                for item in items_by_order.get(order.id, [])
-            ))
+        table = f"Mesa {order.table_number:02d}" if order.table_number is not None else "Sem mesa"
+        minutes = int((now - order.created_at).total_seconds() // 60)
+        items = ", ".join(
+            f"{line.quantity}× {escape(line.name)}" + (f" ({escape(' · '.join(line.addons))})" if line.addons else "")
+            for line in lines_by_order.get(order.id, []))
+        with st.container(key=f"kitchen_order_{order.id}_ok_status"):
+            st.markdown(
+                f'<div class="kcard-head"><div><span class="kcard-id">{icons.get(order.status, "")} #{order.id}</span> '
+                f'<span class="kcard-table">{table}</span></div><span class="age-badge age-ok kcard-age">{minutes} min</span></div>'
+                f'<div class="kcard-customer"><b>{order.status}</b></div><div class="kcard-foot">{items}</div>',
+                unsafe_allow_html=True)
 
 
 @st.fragment(run_every="8s")
@@ -208,7 +299,7 @@ def _render_compact_status_live() -> None:
         session.close()
 
 
-def render(_session) -> None:
+def render(session) -> None:
     if st.query_params.get("acesso") == "atendimento":
         st.title("Status dos pedidos")
         _render_compact_status_live()
@@ -223,13 +314,19 @@ def render(_session) -> None:
         st.markdown(TV_MODE_STYLE, unsafe_allow_html=True)
     else:
         section_heading("Cozinha", "Fila de produção em tempo real")
+    names, _ = station_names(session)
+    station = ALL_STATIONS
+    if len(names) > 1:
+        station = persistent_segmented_control("Estação", [ALL_STATIONS, *names.values()], key="kitchen.station",
+                                               default=ALL_STATIONS, label_visibility="collapsed")
+    responsible = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
     if live_refresh:
-        _render_queue(tv_mode, st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"))
+        _render_queue(tv_mode, responsible, station)
     else:
-        session = get_session()
+        live_session = get_session()
         try:
-            _render_queue_content(session, st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"))
+            _render_queue_content(live_session, responsible, station)
             if st.button("Atualizar agora", key="kitchen.refresh_now", type="primary"):
                 st.rerun()
         finally:
-            session.close()
+            live_session.close()

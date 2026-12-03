@@ -5,7 +5,7 @@ import streamlit.components.v1 as components
 
 from components.layout import metric_card, section_heading
 from database.connection import get_session
-from models.entities import CashSession, Category, Comanda, Customer, Order, OrderItem, Product, Stock
+from models.entities import Addon, CashSession, Category, Comanda, Customer, Order, OrderItem, Product, Stock
 from services.domain import TABLE_MAX, create_order
 from services.kitchen_ticket import build_kitchen_ticket_html
 from utils.clock import local_today
@@ -26,39 +26,93 @@ div[class*="st-key-quick_add_"] button {
 """
 
 
-def _change_cart_quantity(product_id: int, delta: int) -> None:
+def _line_key(product_id: int, addon_ids) -> str:
+    """Cada combinação produto + adicionais é uma linha: "Cappuccino" e "Cappuccino + shot extra" não se misturam."""
+    return f"{product_id}:{'-'.join(str(addon_id) for addon_id in sorted(addon_ids))}"
+
+
+def _add_to_cart(product_id: int, addon_ids=()) -> None:
+    key = _line_key(product_id, addon_ids)
+    line = st.session_state.cart.setdefault(
+        key, {"product_id": product_id, "quantity": 0, "notes": "", "addons": sorted(addon_ids)})
+    line["quantity"] += 1
+
+
+def _remove_line(key: str) -> None:
+    st.session_state.cart.pop(key, None)
+    for prefix in ("orders.cart_note.", "orders.cart_addons."):
+        st.session_state.pop(f"{prefix}{key}", None)
+
+
+def _change_line_quantity(key: str, delta: int) -> None:
+    line = st.session_state.cart.get(key)
+    if line is None:
+        return
+    line["quantity"] += delta
+    if line["quantity"] <= 0:
+        _remove_line(key)
+
+
+def _apply_line_addons(key: str) -> None:
+    """Ao trocar os adicionais a linha muda de identidade; se já existir igual, as quantidades se somam."""
+    selected = sorted(st.session_state.get(f"orders.cart_addons.{key}", []))
     cart = st.session_state.cart
-    item = cart.get(product_id, {"quantity": 0, "notes": ""})
-    item["quantity"] += delta
-    if item["quantity"] <= 0:
-        cart.pop(product_id, None)
-        st.session_state.pop(f"orders.cart_note.{product_id}", None)
+    line = cart.pop(key, None)
+    if line is None:
+        return
+    st.session_state.pop(f"orders.cart_addons.{key}", None)
+    st.session_state.pop(f"orders.cart_note.{key}", None)
+    new_key = _line_key(line["product_id"], selected)
+    line["addons"] = selected
+    existing = cart.get(new_key)
+    if existing is not None:
+        existing["quantity"] += line["quantity"]
+        existing["notes"] = existing["notes"] or line["notes"]
     else:
-        cart[product_id] = item
+        cart[new_key] = line
 
 
-def _render_cart_line(product_id: int, product: Product, item: dict, quick_mode: bool) -> None:
-    """Linha única do carrinho: nome, total, − / + / × e observação (apenas no balcão)."""
+def _unit_price(product: Product, item: dict, addons_by_id: dict[int, Addon]) -> float:
+    return float(product.sale_price) + sum(float(addons_by_id[addon_id].price)
+                                           for addon_id in item.get("addons", []) if addon_id in addons_by_id)
+
+
+def _render_cart_line(key: str, product: Product, item: dict, quick_mode: bool,
+                      addons_by_id: dict[int, Addon], active_addons: list[Addon]) -> None:
+    """Linha do carrinho: nome, adicionais, total, − / + / ×, e (no balcão) adicionais e observação."""
+    chosen = [addons_by_id[addon_id].name for addon_id in item.get("addons", []) if addon_id in addons_by_id]
     line, decrease, increase, remove = st.columns([4, 1, 1, 1], vertical_alignment="center")
-    line.markdown(f"**{item['quantity']}× {product.name}**  \n{currency(product.sale_price * item['quantity'])}")
+    line.markdown(
+        f"**{item['quantity']}× {product.name}**"
+        + (f"  \n＋ {', '.join(chosen)}" if chosen else "")
+        + f"  \n{currency(_unit_price(product, item, addons_by_id) * item['quantity'])}"
+    )
     changed = False
-    if decrease.button("−", key=f"decrease_order_item_{product_id}", help="Diminuir quantidade", width="stretch"):
-        _change_cart_quantity(product_id, -1)
+    if decrease.button("−", key=f"decrease_order_item_{key}", help="Diminuir quantidade", width="stretch"):
+        _change_line_quantity(key, -1)
         changed = True
-    if increase.button("+", key=f"increase_order_item_{product_id}", help="Aumentar quantidade", width="stretch"):
-        _change_cart_quantity(product_id, 1)
+    if increase.button("+", key=f"increase_order_item_{key}", help="Aumentar quantidade", width="stretch"):
+        _change_line_quantity(key, 1)
         changed = True
-    if remove.button("×", key=f"remove_order_item_{product_id}", help="Remover item", width="stretch"):
-        st.session_state.cart.pop(product_id, None)
-        st.session_state.pop(f"orders.cart_note.{product_id}", None)
+    if remove.button("×", key=f"remove_order_item_{key}", help="Remover item", width="stretch"):
+        _remove_line(key)
         changed = True
     if changed:
         st.rerun(scope="fragment")
     if quick_mode:
         return
-    with st.popover(f"📝 {item['notes']}" if item.get("notes") else "📝 Observação", use_container_width=True):
+    addon_column, note_column = st.columns(2)
+    if active_addons:
+        with addon_column.popover(f"＋ Adicionais ({len(chosen)})" if chosen else "＋ Adicionais", use_container_width=True):
+            st.multiselect(
+                "Adicionais deste item", [addon.id for addon in active_addons], default=item.get("addons", []),
+                key=f"orders.cart_addons.{key}", on_change=_apply_line_addons, args=(key,),
+                format_func=lambda value: f"{addons_by_id[value].name} (+{currency(addons_by_id[value].price)})",
+            )
+            st.caption("Valem para todas as unidades desta linha.")
+    with note_column.popover(f"📝 {item['notes']}" if item.get("notes") else "📝 Observação", use_container_width=True):
         item["notes"] = st.text_input("Observação do item", value=item.get("notes", ""),
-                                      key=f"orders.cart_note.{product_id}", placeholder="Ex.: sem açúcar")
+                                      key=f"orders.cart_note.{key}", placeholder="Ex.: sem açúcar")
 
 
 def _query_table_number(raw_value: str | None) -> int | None:
@@ -189,6 +243,9 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
         for comanda in open_comandas
     }
     products_by_id = {product.id: product for product in products}
+    all_addons = session.scalars(select(Addon).order_by(Addon.name)).all()
+    addons_by_id = {addon.id: addon for addon in all_addons}
+    active_addons = [addon for addon in all_addons if addon.active]
     category_by_id = {category.id: category.name for category in categories}
     stock_by_product = {stock.product_id: stock for stock in session.scalars(select(Stock).where(
         Stock.product_id.in_(products_by_id) if products_by_id else Stock.id == -1)).all()}
@@ -270,7 +327,7 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                             width="stretch",
                             disabled=not cash_open,
                         ):
-                            _change_cart_quantity(product.id, 1)
+                            _add_to_cart(product.id)
                         st.caption(f"{product.code} · {category_by_id.get(product.category_id, 'Produto')}")
                     else:
                         with st.container(key=f"product_card_{product.id}"):
@@ -288,11 +345,12 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                                         favorites.add(product.id)
                                     st.rerun(scope="fragment")
                             with add_column:
-                                in_cart = st.session_state.cart.get(product.id, {}).get("quantity", 0)
+                                in_cart = sum(line["quantity"] for line in st.session_state.cart.values()
+                                              if line["product_id"] == product.id)
                                 if st.button(f"＋ Adicionar{f' · {in_cart} no pedido' if in_cart else ''}",
                                              key=f"add_{product.id}", width="stretch", type="primary" if in_cart else "secondary",
                                              disabled=not cash_open):
-                                    _change_cart_quantity(product.id, 1)
+                                    _add_to_cart(product.id)
                                     st.toast(f"{product.name} adicionado", icon="🛒")
         if page_count > 1:
             previous, page_label, next_button = st.columns([1, 2, 1])
@@ -303,8 +361,8 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
             if next_button.button("→", help="Mais produtos", disabled=catalog_page >= page_count, key="orders.catalog.next"):
                 st.session_state["orders.catalog_page"] = catalog_page + 1
                 st.rerun(scope="fragment")
-    subtotal = sum(products_by_id[product_id].sale_price * item["quantity"]
-                   for product_id, item in st.session_state.cart.items() if product_id in products_by_id)
+    subtotal = sum(_unit_price(products_by_id[item["product_id"]], item, addons_by_id) * item["quantity"]
+                   for item in st.session_state.cart.values() if item["product_id"] in products_by_id)
     discount = 0.0
     total = subtotal - discount
     with summary:
@@ -313,11 +371,11 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
             st.caption(f"{sum(item['quantity'] for item in st.session_state.cart.values())} itens")
             if not st.session_state.cart:
                 st.caption("Adicione produtos para começar.")
-            for product_id, item in list(st.session_state.cart.items()):
-                product = products_by_id.get(product_id)
+            for line_key, item in list(st.session_state.cart.items()):
+                product = products_by_id.get(item["product_id"])
                 if not product:
                     continue
-                _render_cart_line(product_id, product, item, quick_mode)
+                _render_cart_line(line_key, product, item, quick_mode, addons_by_id, active_addons)
             st.divider()
             st.write(f"Subtotal · {currency(subtotal)}")
             st.write(f"Descontos · {currency(discount)}")
@@ -388,14 +446,15 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                 disabled=not st.session_state.cart or not cash_open,
             ):
                 try:
-                    created = create_order(session, [{"product_id": product_id, **item} for product_id, item in st.session_state.cart.items()],
+                    created = create_order(session, [dict(item) for item in st.session_state.cart.values()],
                                            customer_name if selected_comanda_id is None else "",
                                            phone, notes,
                                            st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
                                            comanda_id=selected_comanda_id,
                                            table_number=selected_table_number)
                     st.session_state.cart = {}
-                    for stale_key in [key for key in st.session_state if str(key).startswith("orders.cart_note.")]:
+                    for stale_key in [key for key in st.session_state
+                                      if str(key).startswith(("orders.cart_note.", "orders.cart_addons."))]:
                         st.session_state.pop(stale_key, None)
                     table_suffix = f" · Mesa {created.table_number:02d}" if created.table_number is not None else ""
                     outcome = (
