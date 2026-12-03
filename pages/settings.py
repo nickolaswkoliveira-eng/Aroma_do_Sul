@@ -16,6 +16,7 @@ from models.entities import Audit, Category, DemoRecord, Order, Product, Station
 from services.auth import verify_password
 from services.manager_pin import has_manager_pin, set_manager_pin
 from services.stations import add_station, products_in_station, rename_station, set_station_active
+from services.tables import MAX_TABLE_COUNT, set_table_count, table_count
 from services.data_reset import (
     RESET_CONFIRMATION_PHRASE, build_backup_download, clear_all_data, count_resettable_records,
 )
@@ -214,6 +215,22 @@ def _render_stations(session) -> None:
             try:
                 add_station(session, new_station)
                 flash("Estação criada.", "➕")
+                st.rerun()
+            except ValueError as error:
+                st.error(str(error))
+
+
+def _render_tables_setting(session) -> None:
+    st.subheader("Mesas")
+    with st.expander("Quantidade de mesas do salão"):
+        current = table_count(session)
+        st.caption("Define quantas mesas aparecem no Mapa de mesas (em Comandas) e nas listas de mesa dos pedidos.")
+        wanted = st.number_input("Quantidade de mesas", min_value=1, max_value=MAX_TABLE_COUNT, value=current, step=1,
+                                 key=f"settings.table_count.{current}")
+        if int(wanted) != current and st.button("Salvar quantidade", key="settings.table_count.save"):
+            try:
+                set_table_count(session, int(wanted), st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"))
+                flash(f"Agora o salão tem {int(wanted)} mesas.", "🪑")
                 st.rerun()
             except ValueError as error:
                 st.error(str(error))
@@ -424,6 +441,7 @@ def render(session) -> None:
     if MODO_DEMONSTRACAO:
         _render_homologation(session)
     _render_stations(session)
+    _render_tables_setting(session)
     _render_manager_pin(session)
     _render_data_reset(session)
     st.subheader("Auditoria recente")

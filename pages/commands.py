@@ -7,11 +7,12 @@ import streamlit as st
 from components.layout import confirm_action, flash, metric_card, section_heading
 from models.entities import CashSession, Comanda, ComandaOrder, Customer, Order, OrderItem, Product
 from services.domain import (
-    PAYMENT_METHODS, TABLE_MAX, apply_comanda_discount, assign_comanda_table, close_comanda,
+    PAYMENT_METHODS, apply_comanda_discount, assign_comanda_table, close_comanda,
     comanda_balance, discount_from_percent, equal_share, receive_comanda_payment,
     remove_comanda_discount,
 )
 from services.manager_pin import has_manager_pin
+from services.tables import CAN_CLOSE, EATING, FREE, PREPARING, SERVE, TableState, table_count, table_map
 from utils.formatting import currency, date_time
 
 
@@ -156,24 +157,75 @@ def _customer_label(session: Session, comanda: Comanda) -> str:
     return customer.name if customer else "Cliente sem cadastro"
 
 
-def _render_tables_panel(open_comandas: list[Comanda]) -> None:
-    st.subheader("Painel de mesas")
-    by_table = {
-        comanda.table_number: comanda
-        for comanda in open_comandas
-        if comanda.table_number is not None
-    }
-    cards = st.columns(min(TABLE_MAX, 5))
-    for table_number in range(1, TABLE_MAX + 1):
-        card = cards[(table_number - 1) % len(cards)]
-        comanda = by_table.get(table_number)
-        with card:
-            title = f"Mesa {table_number:02d}"
-            if comanda is None:
-                metric_card(title, "Livre", "Sem comanda aberta")
+TABLE_STYLE = {
+    FREE: ("livre", "Livre", "#B9AFA3"),
+    PREPARING: ("preparando", "Preparando", "#C28A2B"),
+    SERVE: ("servir", "Servir agora", "#2F7D4A"),
+    EATING: ("consumindo", "Consumindo", "#76583F"),
+    CAN_CLOSE: ("pode-fechar", "Pode fechar a conta", "#A8432F"),
+}
+
+
+def _elapsed(minutes: int) -> str:
+    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60:02d} min"
+
+
+def _go_to_orders(table_number: int | None = None, comanda_id: int | None = None) -> None:
+    """Abre a tela de pedidos já apontando para a mesa (nova comanda) ou para a comanda existente."""
+    st.session_state.pop("orders.comanda_target", None)
+    if comanda_id is not None:
+        st.session_state["orders.comanda_target"] = comanda_id
+    elif table_number is not None:
+        st.session_state["orders.table_number"] = table_number  # mesa pré-selecionada em "Nova comanda"
+    st.session_state.active_page = "Pedidos"
+    st.query_params["pagina"] = "Pedidos"
+    st.rerun()
+
+
+def _table_card_html(table: TableState) -> str:
+    slug, label, _ = TABLE_STYLE[table.state]
+    if not table.occupied:
+        detail = "Sem comanda aberta"
+    else:
+        parts = [f"Comanda #{table.comanda_id}" if table.comanda_id else "Pedido em andamento",
+                 currency(table.total) if table.total > 0 else "sem itens", _elapsed(table.minutes_open)]
+        detail = " · ".join(parts)
+        if table.state == SERVE:
+            detail += f"<br><b>{table.orders_ready} pedido(s) pronto(s)</b>"
+        elif table.state == PREPARING:
+            detail += f"<br>{table.orders_preparing} pedido(s) na cozinha"
+    return (f'<div class="tmap-card tmap-{slug}"><div class="tmap-n">Mesa {table.number:02d}</div>'
+            f'<div class="tmap-s">{label}</div><div class="tmap-m">{detail}</div></div>')
+
+
+def _render_tables_panel(session: Session, can_add: bool, cash_is_open: bool) -> None:
+    tables = table_map(session)
+    st.subheader("Mapa de mesas")
+    counts = {state: sum(table.state == state for table in tables) for state in TABLE_STYLE}
+    legend = "".join(
+        f'<span><span class="tmap-dot" style="background:{color}"></span>{label} · {counts[state]}</span>'
+        for state, (_, label, color) in TABLE_STYLE.items()
+    )
+    st.markdown(f'<div class="tmap-legend">{legend}</div>', unsafe_allow_html=True)
+    columns = st.columns(min(len(tables), 5))
+    for table in tables:
+        with columns[(table.number - 1) % len(columns)]:
+            st.markdown(_table_card_html(table), unsafe_allow_html=True)
+            if not table.occupied:
+                if st.button("Abrir mesa", key=f"tmap_open_{table.number}", width="stretch",
+                             disabled=not can_add or not cash_is_open,
+                             help=None if cash_is_open else "Abra o caixa para registrar pedidos."):
+                    _go_to_orders(table_number=table.number)
             else:
-                status = "Aguardando preparo" if comanda.total <= 0 else currency(comanda.total)
-                metric_card(title, f"Comanda #{comanda.id}", status)
+                add_column, view_column = st.columns(2)
+                if add_column.button("＋ Pedido", key=f"tmap_add_{table.number}", width="stretch",
+                                     disabled=not can_add or not cash_is_open):
+                    _go_to_orders(table_number=table.number, comanda_id=table.comanda_id)
+                if view_column.button("Conta", key=f"tmap_view_{table.number}", width="stretch",
+                                      disabled=table.comanda_id is None,
+                                      help=None if table.comanda_id else "A conta abre quando a cozinha finalizar o 1º pedido."):
+                    st.session_state["commands.focus"] = table.comanda_id
+                    st.rerun()
 
 
 def _comanda_pending_orders(
@@ -186,7 +238,7 @@ def _comanda_pending_orders(
         for link in links_by_comanda.get(comanda.id, [])
         if link.order_id in orders_by_id
     ]
-    return [order for order in comanda_orders if order.status != "Finalizado"]
+    return [order for order in comanda_orders if order.status not in ("Finalizado", "Cancelado")]
 
 
 def render(
@@ -194,7 +246,8 @@ def render(
     can_add: bool = False,
     can_close: bool = False,
 ) -> None:
-    section_heading("Comandas", "Atendimentos abertos e cobrança no caixa")
+    section_heading("Comandas", "Mapa de mesas, atendimentos abertos e cobrança no caixa")
+    tables_total = table_count(session)
     open_comandas = session.scalars(
         select(Comanda)
         .where(Comanda.status == "Aberta")
@@ -204,11 +257,15 @@ def render(
         select(CashSession.id).where(CashSession.is_open.is_(True)).limit(1)
     ) is not None
     metric_card("Comandas abertas", str(len(open_comandas)), "Aguardando fechamento")
+    _render_tables_panel(session, can_add, cash_is_open)
     if not open_comandas:
-        _render_tables_panel(open_comandas)
+        st.session_state.pop("commands.focus", None)
         st.success("Nenhuma comanda em aberto.")
         return
-    _render_tables_panel(open_comandas)
+    focus_id = st.session_state.get("commands.focus")
+    if focus_id not in {comanda.id for comanda in open_comandas}:
+        st.session_state.pop("commands.focus", None)
+        focus_id = None
 
     comanda_ids = [comanda.id for comanda in open_comandas]
     order_links = session.scalars(
@@ -299,7 +356,16 @@ def render(
                         if not errors:
                             st.rerun()
 
-    for comanda in open_comandas:
+    if focus_id is not None:
+        shown_comandas = [comanda for comanda in open_comandas if comanda.id == focus_id]
+        info_column, clear_column = st.columns([4, 1], vertical_alignment="center")
+        info_column.info(f"Mostrando só a Comanda #{focus_id}.")
+        if clear_column.button("Ver todas", key="commands.focus_clear", width="stretch"):
+            st.session_state.pop("commands.focus", None)
+            st.rerun()
+    else:
+        shown_comandas = open_comandas
+    for comanda in shown_comandas:
         customer_name = customers_by_id.get(comanda.customer_id, "Cliente sem cadastro")
         comanda_orders = [
             orders_by_id[link.order_id]
@@ -348,10 +414,10 @@ def render(
             with actions[1]:
                 table_number = st.selectbox(
                     "Mesa",
-                    [None, *range(1, TABLE_MAX + 1)],
+                    [None, *range(1, tables_total + 1)],
                     index=(
                         comanda.table_number
-                        if comanda.table_number in range(1, TABLE_MAX + 1)
+                        if comanda.table_number in range(1, tables_total + 1)
                         else 0
                     ),
                     format_func=lambda value: "Sem mesa / balcão" if value is None else f"Mesa {value:02d}",

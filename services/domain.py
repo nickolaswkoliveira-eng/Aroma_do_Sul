@@ -13,17 +13,19 @@ from typing import Concatenate, ParamSpec, TypeVar
 from config import MODO_DEMONSTRACAO
 from models.entities import (
     Addon, Audit, CashMovement, CashSession, Comanda, ComandaOrder, ComandaPayment, Customer, Order,
-    OrderItem, OrderItemAddon, OwnConsumption, Payable, Product, Receivable, RecipeItem, Stock, StockMovement,
+    OrderItem, OrderItemAddon, OwnConsumption, Payable, Product, Purchase, Receivable, RecipeItem, Stock,
+    StockMovement,
 )
 from services.demo_environment import track_demo_records
 from services.manager_pin import verify_manager_pin
+from services.tables import DEFAULT_TABLE_COUNT, table_count
 from utils.clock import local_now, local_today
 from utils.money import CENT, money, money_float, money_sum
 
 
 STATUSES = ("Recebido", "Em preparo", "Pronto", "Entregue", "Finalizado", "Cancelado")
 TABLE_MIN = 1
-TABLE_MAX = 5
+TABLE_MAX = DEFAULT_TABLE_COUNT  # padrão; a quantidade real é configurável (services.tables.table_count)
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
@@ -212,14 +214,14 @@ def _lock_open_cash(session: Session) -> CashSession | None:
     return session.scalar(query)
 
 
-def normalize_table_number(table_number: int | None) -> int | None:
+def normalize_table_number(table_number: int | None, limit: int = TABLE_MAX) -> int | None:
     if table_number is None:
         return None
     if isinstance(table_number, bool):
         raise ValueError("Mesa inválida.")
     normalized = int(table_number)
-    if normalized < TABLE_MIN or normalized > TABLE_MAX:
-        raise ValueError(f"Mesa inválida. Use um número entre {TABLE_MIN:02d} e {TABLE_MAX:02d}.")
+    if normalized < TABLE_MIN or normalized > limit:
+        raise ValueError(f"Mesa inválida. Use um número entre {TABLE_MIN:02d} e {limit:02d}.")
     return normalized
 
 
@@ -249,7 +251,7 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
                  table_number: int | None = None) -> Order:
     if not items:
         raise ValueError("Adicione ao menos um item ao pedido.")
-    normalized_table = normalize_table_number(table_number)
+    normalized_table = normalize_table_number(table_number, table_count(session))
     comanda = _lock_comanda(session, comanda_id) if comanda_id is not None else None
     if comanda_id is not None and (comanda is None or comanda.status != "Aberta"):
         raise ValueError("A comanda selecionada não está aberta.")
@@ -394,14 +396,20 @@ def update_order_status(session: Session, order: Order, new_status: str,
             select(ComandaOrder).where(ComandaOrder.order_id == locked_order.id)
         )
         if comanda_order is None:
-            _validate_open_table_conflict(session, locked_order.table_number)
-            comanda = Comanda(
-                customer_id=locked_order.customer_id,
-                table_number=locked_order.table_number,
-                total=locked_order.total,
-            )
-            session.add(comanda)
-            session.flush()
+            # Outro pedido da mesma mesa já pode ter aberto a comanda: soma nela em vez de travar a cozinha.
+            comanda = session.scalar(select(Comanda).where(
+                Comanda.status == "Aberta", Comanda.table_number == locked_order.table_number,
+            ).order_by(Comanda.id).limit(1)) if locked_order.table_number is not None else None
+            if comanda is not None:
+                comanda.total += locked_order.total
+            else:
+                comanda = Comanda(
+                    customer_id=locked_order.customer_id,
+                    table_number=locked_order.table_number,
+                    total=locked_order.total,
+                )
+                session.add(comanda)
+                session.flush()
             session.add(ComandaOrder(comanda_id=comanda.id, order_id=locked_order.id))
     locked_order.status = new_status
     audit(session, "Status do pedido alterado", f"Pedido #{locked_order.id}: {new_status}", responsible)
@@ -519,7 +527,7 @@ def receive_comanda_payment(
         .join(ComandaOrder, ComandaOrder.order_id == Order.id)
         .where(
             ComandaOrder.comanda_id == locked_comanda.id,
-            Order.status != "Finalizado",
+            Order.status.not_in(("Finalizado", "Cancelado")),  # cancelado não bloqueia a conta
         )
         .limit(1)
     )
@@ -640,7 +648,7 @@ def assign_comanda_table(
     locked_comanda = _lock_comanda(session, comanda.id)
     if locked_comanda.status != "Aberta":
         raise ValueError("Só é possível alterar mesa de comandas abertas.")
-    normalized_table = normalize_table_number(table_number)
+    normalized_table = normalize_table_number(table_number, table_count(session))
     _validate_open_table_conflict(session, normalized_table, ignore_comanda_id=locked_comanda.id)
     locked_comanda.table_number = normalized_table
     linked_order_ids = session.scalars(
@@ -688,6 +696,75 @@ def move_stock(session: Session, product_id: int, movement_type: str, quantity: 
                               responsible=responsible))
     audit(session, "Movimentação de estoque", f"Produto #{product_id} | {movement_type} {quantity:g} | {reason}", responsible)
     session.commit()
+
+
+def weighted_average_cost(current_quantity: float, current_cost: float, bought_quantity: float, unit_cost: float) -> float:
+    """Custo médio ponderado após uma compra. Saldo zerado ou negativo não pesa: vale o custo da compra."""
+    on_hand = max(current_quantity, 0.0)
+    total_quantity = on_hand + bought_quantity
+    if total_quantity <= 0:
+        return money_float(unit_cost)
+    return money_float((Decimal(str(on_hand)) * money(current_cost) + Decimal(str(bought_quantity)) * money(unit_cost))
+                       / Decimal(str(total_quantity)))
+
+
+@_track_demo_mutations
+def register_purchase(
+    session: Session,
+    product_id: int,
+    quantity: float,
+    unit_cost: float,
+    supplier: str = "",
+    due_date: date | None = None,
+    responsible: str = "SISTEMA_HOMOLOGACAO",
+) -> dict[str, float]:
+    """Entrada de estoque por compra: soma ao saldo, recalcula o custo médio e, se houver vencimento, lança a conta a pagar."""
+    if quantity <= 0:
+        raise ValueError("A quantidade comprada deve ser maior que zero.")
+    if unit_cost <= 0:
+        raise ValueError("Informe o custo unitário da compra (maior que zero).")
+    product = session.get(Product, product_id)
+    if product is None:
+        raise ValueError("Produto não encontrado.")
+    if product_requires_preparation(session, product):
+        raise ValueError(
+            f"{product.name} é preparado na hora e não tem estoque próprio. Registre a compra dos insumos da ficha técnica.")
+    stock = _lock_stocks(session, {product_id}).get(product_id)
+    if stock is None:
+        stock = Stock(product_id=product_id, quantity=0, minimum_quantity=0)
+        session.add(stock)
+        session.flush()
+    previous_cost = money_float(product.cost_price)
+    new_cost = weighted_average_cost(stock.quantity, previous_cost, quantity, unit_cost)
+    total = money_float(money(unit_cost) * Decimal(str(quantity)))
+    supplier = (supplier or "").strip()[:120]
+
+    stock.quantity += quantity
+    stock.updated_at = local_now()
+    product.cost_price = new_cost
+    payable = None
+    if due_date is not None:
+        payable = Payable(
+            description=f"Compra: {product.name}" + (f" · {supplier}" if supplier else ""),
+            category="Insumos", amount=total, competence=local_today(), due_date=due_date,
+        )
+        session.add(payable)
+        session.flush()
+    session.add(Purchase(
+        product_id=product_id, quantity=quantity, unit_cost=money_float(unit_cost), total=total,
+        previous_cost=previous_cost, new_cost=new_cost, supplier=supplier,
+        payable_id=payable.id if payable is not None else None, responsible=responsible[:80],
+    ))
+    session.add(StockMovement(
+        product_id=product_id, movement_type="Entrada", quantity=quantity,
+        reason=f"Compra{f' · {supplier}' if supplier else ''} · R$ {money_float(unit_cost):.2f}/{product.unit}",
+        responsible=responsible,
+    ))
+    audit(session, "Compra registrada",
+          f"{product.name} | {quantity:g} {product.unit} a R$ {money_float(unit_cost):.2f} | custo médio "
+          f"R$ {previous_cost:.2f} → R$ {new_cost:.2f}", responsible)
+    session.commit()
+    return {"total": total, "previous_cost": previous_cost, "new_cost": new_cost}
 
 
 @_track_demo_mutations

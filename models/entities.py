@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.connection import Base
@@ -48,6 +48,15 @@ class Category(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class Station(Base):
+    """Onde o item é preparado (ex.: Cozinha, Café). O nome é livre e editável em Configurações."""
+    __tablename__ = "estacoes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 class Product(Base):
     __tablename__ = "produtos"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -58,6 +67,11 @@ class Product(Base):
     cost_price: Mapped[float] = mapped_column(Money, default=0)
     sale_price: Mapped[float] = mapped_column(Money, default=0)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # True = preparado na hora (passa pela cozinha); False = pronto para venda (sai direto do estoque);
+    # None = automático (legado): tem ficha técnica => preparado, senão => pronto.
+    requires_preparation: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+    # Estação que prepara o item; vazio = a primeira estação ativa (padrão).
+    station_id: Mapped[int | None] = mapped_column(ForeignKey("estacoes.id"), nullable=True)
 
 
 class Ingredient(Base):
@@ -85,6 +99,17 @@ class RecipeItem(Base):
     quantity: Mapped[float] = mapped_column(Float, default=1)
 
 
+class Addon(Base):
+    """Extra cobrado à parte (ex.: shot extra, leite vegetal). Sem tamanhos: só nome, preço e baixa opcional de insumo."""
+    __tablename__ = "adicionais"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    price: Mapped[float] = mapped_column(Money, default=0)
+    ingredient_id: Mapped[int | None] = mapped_column(ForeignKey("produtos.id"), nullable=True)
+    ingredient_quantity: Mapped[float] = mapped_column(Float, default=0)  # por unidade vendida do item
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 class StockMovement(Base):
     __tablename__ = "movimentacoes_estoque"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -92,6 +117,22 @@ class StockMovement(Base):
     movement_type: Mapped[str] = mapped_column(String(20))
     quantity: Mapped[float] = mapped_column(Float)
     reason: Mapped[str] = mapped_column(String(220), default="")
+    responsible: Mapped[str] = mapped_column(String(80), default="SISTEMA_HOMOLOGACAO")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=local_now, index=True)
+
+
+class Purchase(Base):
+    """Compra de mercadoria/insumo: entrada de estoque com custo, que atualiza o custo médio do produto."""
+    __tablename__ = "compras"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("produtos.id"), index=True)
+    quantity: Mapped[float] = mapped_column(Float)
+    unit_cost: Mapped[float] = mapped_column(Money)
+    total: Mapped[float] = mapped_column(Money)
+    previous_cost: Mapped[float] = mapped_column(Money, default=0)
+    new_cost: Mapped[float] = mapped_column(Money, default=0)
+    supplier: Mapped[str] = mapped_column(String(120), default="")
+    payable_id: Mapped[int | None] = mapped_column(ForeignKey("contas_pagar.id"), nullable=True)
     responsible: Mapped[str] = mapped_column(String(80), default="SISTEMA_HOMOLOGACAO")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=local_now, index=True)
 
@@ -177,6 +218,18 @@ class OrderItem(Base):
     quantity: Mapped[int] = mapped_column(Integer, default=1)
     unit_price: Mapped[float] = mapped_column(Money)
     notes: Mapped[str] = mapped_column(Text, default="")
+    # Foto do momento da venda: itens prontos não vão para a cozinha e já baixam o estoque no pedido.
+    requires_preparation: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+
+
+class OrderItemAddon(Base):
+    """Adicional escolhido num item do pedido (nome e preço gravados no momento da venda)."""
+    __tablename__ = "itens_pedido_adicionais"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_item_id: Mapped[int] = mapped_column(ForeignKey("itens_pedido.id"), index=True)
+    addon_id: Mapped[int | None] = mapped_column(ForeignKey("adicionais.id"), nullable=True)
+    name: Mapped[str] = mapped_column(String(80))
+    price: Mapped[float] = mapped_column(Money, default=0)
 
 
 class CashSession(Base):

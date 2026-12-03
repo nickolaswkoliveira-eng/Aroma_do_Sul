@@ -6,7 +6,8 @@ import streamlit.components.v1 as components
 from components.layout import metric_card, section_heading
 from database.connection import get_session
 from models.entities import Addon, CashSession, Category, Comanda, Customer, Order, OrderItem, Product, Stock
-from services.domain import TABLE_MAX, create_order
+from services.domain import create_order
+from services.tables import table_count
 from services.kitchen_ticket import build_kitchen_ticket_html
 from utils.clock import local_today
 from utils.formatting import currency, date_time
@@ -115,13 +116,13 @@ def _render_cart_line(key: str, product: Product, item: dict, quick_mode: bool,
                                       key=f"orders.cart_note.{key}", placeholder="Ex.: sem açúcar")
 
 
-def _query_table_number(raw_value: str | None) -> int | None:
+def _query_table_number(raw_value: str | None, limit: int) -> int | None:
     if not raw_value:
         return None
     if not str(raw_value).isdigit():
         return None
     value = int(raw_value)
-    if value < 1 or value > TABLE_MAX:
+    if value < 1 or value > limit:
         return None
     return value
 
@@ -160,14 +161,15 @@ def _render_live_orders_panel_auto() -> None:
 
 def render(session: Session) -> None:
     quick_mode = st.query_params.get("acesso") == "atendimento"
-    locked_table_number = _query_table_number(st.query_params.get("mesa"))
+    tables_total = table_count(session)
+    locked_table_number = _query_table_number(st.query_params.get("mesa"), tables_total)
     if "cart" not in st.session_state:
         st.session_state.cart = {}
     if quick_mode:
         st.markdown(QUICK_MODE_STYLE, unsafe_allow_html=True)
         st.title("Novo pedido" + (f" · Mesa {locked_table_number:02d}" if locked_table_number is not None else ""))
         if locked_table_number is None:
-            st.warning("Mesa inválida no QR Code. Use um QR de mesa entre 01 e 05.")
+            st.warning(f"Mesa inválida no QR Code. Use um QR de mesa entre 01 e {tables_total:02d}.")
     else:
         section_heading("Pedidos", "Monte o pedido e acompanhe o atendimento")
         live_refresh = persistent_toggle(
@@ -380,7 +382,7 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
             st.write(f"Subtotal · {currency(subtotal)}")
             st.write(f"Descontos · {currency(discount)}")
             st.markdown(f"### Total · {currency(total)}")
-            table_options = [None, *range(1, TABLE_MAX + 1)]
+            table_options = [None, *range(1, table_count(session) + 1)]
             if quick_mode and locked_table_number is not None:
                 selected_comanda_id = locked_comanda.id if locked_comanda is not None else None
                 selected_table_number = locked_table_number

@@ -6,12 +6,13 @@ from pandas.io.formats.style import Styler
 
 from components.layout import flash, metric_card, section_heading
 from database.connection import get_session
-from models.entities import Addon, Category, Product, RecipeItem, Stock, StockMovement
+from models.entities import Addon, Category, Product, Purchase, RecipeItem, Stock, StockMovement
 from services.stations import station_names
 from services.domain import (
     KIND_PREPARED, KIND_READY, KIND_SUPPLY, audit, classify_products, move_stock, purchase_recommendations,
-    stock_level,
+    register_purchase, stock_level, weighted_average_cost,
 )
+from utils.clock import local_today
 from utils.formatting import currency, date_time, quantity
 from utils.session_state import (
     persist_value, persistent_checkbox, persistent_number_input, persistent_segmented_control,
@@ -359,6 +360,68 @@ def _render_addons_tab(session: Session) -> None:
                     st.rerun()
 
 
+def _render_purchases_tab(session: Session) -> None:
+    responsible = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
+    candidates = session.scalars(select(Product).where(Product.active.is_(True)).order_by(Product.name)).all()
+    kinds = classify_products(session, candidates)
+    stocked = [product for product in candidates if kinds[product.id] != KIND_PREPARED]
+    if not stocked:
+        st.info("Cadastre insumos ou produtos prontos em Produtos para registrar compras.")
+        return
+    by_id = {product.id: product for product in stocked}
+    balances = dict(session.execute(select(Stock.product_id, Stock.quantity)).all())
+    st.caption("Registre a nota de compra: o estoque aumenta e o **custo médio** do item é recalculado, "
+               "o que deixa o CMV e as margens mais fiéis ao que você realmente paga.")
+    nonce = st.session_state.get("inventory.purchase.nonce", 0)
+    product_id = st.selectbox("O que você comprou?", list(by_id), key=f"inventory.purchase.product.{nonce}",
+                              format_func=lambda value: f"{by_id[value].name} · {by_id[value].unit}")
+    product = by_id[product_id]
+    on_hand = float(balances.get(product.id, 0) or 0)
+    columns = st.columns(2)
+    bought = columns[0].number_input(f"Quantidade comprada ({product.unit})", min_value=0.0, value=0.0, step=1.0,
+                                     key=f"inventory.purchase.qty.{nonce}.{product.id}")
+    unit_cost = columns[1].number_input(f"Custo por {product.unit} (R$)", min_value=0.0,
+                                        value=float(product.cost_price or 0), step=0.5, format="%.2f",
+                                        key=f"inventory.purchase.cost.{nonce}.{product.id}")
+    st.caption(f"Em estoque: {quantity(on_hand)} {product.unit} · custo médio atual: {currency(product.cost_price)}")
+    if bought > 0 and unit_cost > 0:
+        projected = weighted_average_cost(on_hand, product.cost_price, bought, unit_cost)
+        total = bought * unit_cost
+        arrow = "→" if abs(projected - product.cost_price) >= 0.005 else "="
+        st.info(f"Total da compra {currency(total)} · custo médio {currency(product.cost_price)} {arrow} "
+                f"**{currency(projected)}** · novo saldo {quantity(on_hand + bought)} {product.unit}")
+    supplier = st.text_input("Fornecedor (opcional)", key=f"inventory.purchase.supplier.{nonce}", max_chars=120)
+    schedule = st.toggle("Lançar em Contas a pagar", key=f"inventory.purchase.schedule.{nonce}",
+                         help="Cria a conta no Financeiro com o valor total da compra.")
+    due_date = None
+    if schedule:
+        due_date = st.date_input("Vencimento", value=local_today(), key=f"inventory.purchase.due.{nonce}", format="DD/MM/YYYY")
+    if st.button("Registrar compra", type="primary", key="inventory.purchase.submit"):
+        try:
+            result = register_purchase(session, product.id, bought, unit_cost, supplier, due_date, responsible)
+            st.session_state["inventory.purchase.nonce"] = nonce + 1
+            flash(f"Compra de {currency(result['total'])} registrada. Custo médio de {product.name}: "
+                  f"{currency(result['previous_cost'])} → {currency(result['new_cost'])}.", "🧾")
+            st.rerun()
+        except ValueError as error:
+            st.error(str(error))
+
+    history = session.execute(
+        select(Purchase, Product.name, Product.unit).join(Product, Product.id == Purchase.product_id)
+        .order_by(Purchase.created_at.desc(), Purchase.id.desc()).limit(30)
+    ).all()
+    with st.expander(f"Últimas compras ({len(history)})", expanded=False):
+        if not history:
+            st.caption("Nenhuma compra registrada ainda.")
+        else:
+            st.dataframe([{
+                "Data": date_time(row.created_at), "Produto": name,
+                "Quantidade": f"{quantity(row.quantity)} {unit}", "Custo unit.": currency(row.unit_cost),
+                "Total": currency(row.total), "Custo médio": f"{currency(row.previous_cost)} → {currency(row.new_cost)}",
+                "Fornecedor": row.supplier or "—",
+            } for row, name, unit in history], width="stretch", hide_index=True)
+
+
 def _render_products_tab(session: Session) -> None:
     responsible = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
     categories = session.scalars(select(Category).order_by(Category.name)).all()
@@ -408,7 +471,7 @@ def render(session: Session) -> None:
         else:
             st.info("Sem itens críticos. Registre movimentações para melhorar previsões de compra.")
     st.write("")
-    tabs = st.tabs(["Posição", "Movimentar", "Produtos", "Ficha técnica", "Adicionais", "Sugestão de compra"])
+    tabs = st.tabs(["Posição", "Movimentar", "Compras", "Produtos", "Ficha técnica", "Adicionais", "Sugestão de compra"])
     with tabs[0]:
         if rows:
             data = []
@@ -472,12 +535,14 @@ def render(session: Session) -> None:
                 except ValueError as error:
                     st.error(str(error))
     with tabs[2]:
-        _render_products_tab(session)
+        _render_purchases_tab(session)
     with tabs[3]:
-        _render_recipe_tab()
+        _render_products_tab(session)
     with tabs[4]:
-        _render_addons_tab(session)
+        _render_recipe_tab()
     with tabs[5]:
+        _render_addons_tab(session)
+    with tabs[6]:
         st.caption("Cálculo com saídas/perdas dos últimos 7 dias, comparadas aos 7 dias anteriores. Meta de cobertura: 14 dias.")
         suggestions = [item for item in recommendations if item["needs_action"]]
         if suggestions:
