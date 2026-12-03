@@ -1,8 +1,9 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from models.entities import Category, Ingredient, Product, RecipeItem, Stock
+from models.entities import Category, Ingredient, Product, RecipeItem, Station, Stock
 from services.auth import seed_access_control
+from services.stations import ensure_default_stations
 
 
 SAMPLE = {
@@ -48,6 +49,7 @@ def seed_demo_data(session: Session) -> None:
                         RecipeItem.product_id == product.id, RecipeItem.ingredient_id == ingredient.id)) is None:
                     session.add(RecipeItem(product_id=product.id, ingredient_id=ingredient.id, quantity=quantity))
         session.commit()
+        ensure_default_stations(session)
         return
     categories = {}
     for category_name in SAMPLE:
@@ -91,3 +93,10 @@ def seed_demo_data(session: Session) -> None:
             session.add(RecipeItem(product_id=products_by_code[product_code].id,
                                    ingredient_id=ingredients_by_code[code].id, quantity=quantity))
     session.commit()
+    ensure_default_stations(session)
+    cafe = session.scalar(select(Station).where(Station.name == "Café"))
+    if cafe is not None:  # bebidas quentes saem da estação Café; o resto, da Cozinha (padrão)
+        for category_name in ("Cafés", "Bebidas"):
+            for product in session.scalars(select(Product).where(Product.category_id == categories[category_name].id)).all():
+                product.station_id = cafe.id
+        session.commit()

@@ -12,8 +12,8 @@ from typing import Concatenate, ParamSpec, TypeVar
 
 from config import MODO_DEMONSTRACAO
 from models.entities import (
-    Audit, CashMovement, CashSession, Comanda, ComandaOrder, ComandaPayment, Customer, Order,
-    OrderItem, OwnConsumption, Payable, Product, Receivable, RecipeItem, Stock, StockMovement,
+    Addon, Audit, CashMovement, CashSession, Comanda, ComandaOrder, ComandaPayment, Customer, Order,
+    OrderItem, OrderItemAddon, OwnConsumption, Payable, Product, Receivable, RecipeItem, Stock, StockMovement,
 )
 from services.demo_environment import track_demo_records
 from services.manager_pin import verify_manager_pin
@@ -101,6 +101,45 @@ def classify_products(session: Session, products: list[Product]) -> dict[int, st
         else:
             kinds[product.id] = KIND_PREPARED if product.requires_preparation else KIND_READY
     return kinds
+
+
+def _addon_requirements(session: Session, addon_quantities: dict[int, int]) -> dict[int, float]:
+    """Insumo que os adicionais consomem (quantidade por unidade vendida do item)."""
+    required: dict[int, float] = {}
+    if not addon_quantities:
+        return required
+    for addon in session.scalars(select(Addon).where(Addon.id.in_(addon_quantities))).all():
+        if addon.ingredient_id and addon.ingredient_quantity > 0:
+            required[addon.ingredient_id] = required.get(addon.ingredient_id, 0) + (
+                addon.ingredient_quantity * addon_quantities[addon.id])
+    return required
+
+
+def _merge_requirements(*parts: dict[int, float]) -> dict[int, float]:
+    merged: dict[int, float] = {}
+    for part in parts:
+        for product_id, quantity in part.items():
+            merged[product_id] = merged.get(product_id, 0) + quantity
+    return merged
+
+
+def _order_addon_quantities(session: Session, order_id: int, prepared: bool) -> dict[int, int]:
+    """Adicionais do pedido (por unidade de item) separados entre itens preparados e prontos."""
+    rows = session.execute(
+        select(OrderItemAddon.addon_id, func.sum(OrderItem.quantity))
+        .join(OrderItem, OrderItem.id == OrderItemAddon.order_item_id)
+        .where(OrderItem.order_id == order_id, OrderItem.requires_preparation.is_(prepared),
+               OrderItemAddon.addon_id.is_not(None))
+        .group_by(OrderItemAddon.addon_id)
+    ).all()
+    return {addon_id: int(quantity) for addon_id, quantity in rows}
+
+
+def _merge_counts(first: dict[int, int], second: dict[int, int]) -> dict[int, int]:
+    merged = dict(first)
+    for key, value in second.items():
+        merged[key] = merged.get(key, 0) + value
+    return merged
 
 
 def _consume_order_stock(
@@ -226,11 +265,24 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
     requested: dict[int, int] = {}
     needs_prep: dict[int, bool] = {}
     total_parts: list[float] = []
+    entry_addons: list[list[Addon]] = []
+    prepared_addons: dict[int, int] = {}
+    ready_addons: dict[int, int] = {}
+    wanted_addon_ids = {int(addon_id) for entry in items for addon_id in entry.get("addons", [])}
+    addons_by_id = {addon.id: addon for addon in session.scalars(
+        select(Addon).where(Addon.id.in_(wanted_addon_ids))).all()} if wanted_addon_ids else {}
     for entry in items:
         product = session.get(Product, int(entry["product_id"]))
         quantity = int(entry["quantity"])
         if product is None or not product.active or quantity < 1:
             raise ValueError("Produto ou quantidade inválida.")
+        chosen = []
+        for addon_id in dict.fromkeys(int(value) for value in entry.get("addons", [])):
+            addon = addons_by_id.get(addon_id)
+            if addon is None or not addon.active:
+                raise ValueError("Adicional indisponível. Atualize o pedido.")
+            chosen.append(addon)
+        entry_addons.append(chosen)
         requested[product.id] = requested.get(product.id, 0) + quantity
         needs_prep[product.id] = product_requires_preparation(session, product)
         if needs_prep[product.id] and session.scalar(select(RecipeItem.id).where(
@@ -238,9 +290,16 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
                 select(Stock.id).where(Stock.product_id == product.id)) is None:
             raise ValueError(f"{product.name} ainda não tem ficha técnica. "
                              "Monte os ingredientes em Estoque > Ficha técnica antes de vender.")
-        total_parts.append(money_float(money(product.sale_price) * quantity))
+        extras = money_sum([money(addon.price) for addon in chosen]) if chosen else Decimal("0.00")
+        total_parts.append(money_float((money(product.sale_price) + extras) * quantity))
+        bucket = prepared_addons if needs_prep[product.id] else ready_addons
+        for addon in chosen:
+            bucket[addon.id] = bucket.get(addon.id, 0) + quantity
     total = money_float(money_sum(total_parts))
-    required_stock = _stock_requirements(session, requested)
+    required_stock = _merge_requirements(
+        _stock_requirements(session, requested),
+        _addon_requirements(session, _merge_counts(prepared_addons, ready_addons)),
+    )
     locked_stocks = _lock_stocks(session, set(required_stock))
     for product_id, quantity in required_stock.items():
         stock = locked_stocks.get(product_id)
@@ -261,12 +320,17 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
     )
     session.add(order)
     session.flush()
-    for entry in items:
+    for entry, chosen in zip(items, entry_addons):
         product = session.get(Product, int(entry["product_id"]))
         quantity = int(entry["quantity"])
-        session.add(OrderItem(order_id=order.id, product_id=product.id, quantity=quantity,
-                              unit_price=product.sale_price, notes=entry.get("notes", ""),
-                              requires_preparation=needs_prep[product.id]))
+        extras = money_sum([money(addon.price) for addon in chosen]) if chosen else Decimal("0.00")
+        item = OrderItem(order_id=order.id, product_id=product.id, quantity=quantity,
+                         unit_price=money_float(money(product.sale_price) + extras), notes=entry.get("notes", ""),
+                         requires_preparation=needs_prep[product.id])
+        session.add(item)
+        session.flush()
+        for addon in chosen:
+            session.add(OrderItemAddon(order_item_id=item.id, addon_id=addon.id, name=addon.name, price=addon.price))
     order.total = total
     if comanda is not None:
         session.add(ComandaOrder(comanda_id=comanda.id, order_id=order.id))
@@ -287,9 +351,11 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
     else:
         # Pedido misto: o que é pronto (água, refrigerante) não espera a cozinha e já baixa o estoque agora.
         ready_quantities = {pid: qty for pid, qty in requested.items() if not needs_prep[pid]}
-        if ready_quantities:
-            _consume_order_stock(session, _stock_requirements(session, ready_quantities), order.id,
-                                 responsible, "Baixa imediata de itens prontos do pedido")
+        ready_required = _merge_requirements(
+            _stock_requirements(session, ready_quantities), _addon_requirements(session, ready_addons))
+        if ready_required:
+            _consume_order_stock(session, ready_required, order.id, responsible,
+                                 "Baixa imediata de itens prontos do pedido")
     audit(session, "Pedido criado", f"Pedido #{order.id} | Total R$ {total:.2f}", responsible)
     session.commit()
     return order
@@ -311,7 +377,9 @@ def update_order_status(session: Session, order: Order, new_status: str,
         product_quantities: dict[int, int] = {}
         for item in order_items:
             product_quantities[item.product_id] = product_quantities.get(item.product_id, 0) + item.quantity
-        required_stock = _stock_requirements(session, product_quantities)
+        required_stock = _merge_requirements(
+            _stock_requirements(session, product_quantities),
+            _addon_requirements(session, _order_addon_quantities(session, locked_order.id, prepared=True)))
         _lock_stocks(session, set(required_stock))
         _validate_stock(session, required_stock)
         locked_order.started_at = local_now()
@@ -358,9 +426,13 @@ def cancel_order(session: Session, order: Order, reason: str,
         # Itens prontos baixaram no pedido; os preparados só baixam quando o preparo começa.
         if not item.requires_preparation or locked_order.started_at is not None:
             returned[item.product_id] = returned.get(item.product_id, 0) + item.quantity
-    if returned:
+    returned_addons = _order_addon_quantities(session, locked_order.id, prepared=False)
+    if locked_order.started_at is not None:
+        returned_addons = _merge_counts(returned_addons, _order_addon_quantities(session, locked_order.id, prepared=True))
+    if returned or returned_addons:
         product_quantities = returned
-        required_stock = _stock_requirements(session, product_quantities)
+        required_stock = _merge_requirements(
+            _stock_requirements(session, product_quantities), _addon_requirements(session, returned_addons))
         _lock_stocks(session, set(required_stock))
         for product_id, quantity in required_stock.items():
             stock = session.scalar(select(Stock).where(Stock.product_id == product_id))

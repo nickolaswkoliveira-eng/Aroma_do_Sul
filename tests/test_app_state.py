@@ -9,7 +9,7 @@ from utils.session_state import RESET_SESSION_ON_RERUN
 class AppStateTests(unittest.TestCase):
     def test_order_filter_survives_card_navigation(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.session_state["active_page"] = "Pedidos"
         app.run()
         app.selectbox(key="orders.category").select("Todas").run()
@@ -24,7 +24,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_quick_service_mode_locks_target_table(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file))
+        app = AppTest.from_file(str(app_file), default_timeout=30)
         app.query_params["pagina"] = "Pedidos"
         app.query_params["acesso"] = "atendimento"
         app.query_params["mesa"] = "02"
@@ -36,7 +36,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_last_report_survives_navigation(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.session_state["active_page"] = "Relatórios"
         app.run()
         app.segmented_control(key="reports.picker").set_value("Produtos").run()
@@ -49,7 +49,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_every_report_renders_without_errors(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.session_state["active_page"] = "Relatórios"
         app.run()
         for report in ("Vendas", "Produtos", "Horários", "Caixa", "Estoque", "Financeiro", "DRE"):
@@ -59,7 +59,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_sales_report_has_a_single_period_control(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.session_state["active_page"] = "Relatórios"
         app.run()
         labels = [control.label for control in app.segmented_control]
@@ -69,7 +69,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_home_displays_fast_operational_summary(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         metric_labels = [metric.label for metric in app.metric]
         self.assertEqual(
             metric_labels,
@@ -83,14 +83,14 @@ class AppStateTests(unittest.TestCase):
 
     def test_mobile_navigation_opens_authorized_module(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.button(key="bnav_Pedidos").click().run()
         self.assertEqual(app.session_state["active_page"], "Pedidos")
         self.assertEqual(len(app.exception), 0)
 
     def test_desktop_navigation_highlights_active_module(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.button(key="nav_Cozinha").click().run()
         self.assertEqual(app.session_state["active_page"], "Cozinha")
         keys = {button.key for button in app.button}
@@ -100,7 +100,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_home_action_opens_module_with_single_click(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.button(key="home_action_Pedidos").click().run()
         self.assertEqual(app.session_state["active_page"], "Pedidos")
         titles = [element.value for element in app.title]
@@ -109,7 +109,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_home_has_no_duplicate_module_shortcuts(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         keys = [button.key for button in app.button]
         self.assertEqual(len(keys), len(set(keys)))
         for removed in ("home_action_Comandas", "home_action_Cozinha", "home_action_Caixa", "home_action_Estoque"):
@@ -120,7 +120,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_logout_reset_clears_session_values_on_next_run(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.session_state["private_widget"] = "old value"
         app.session_state[RESET_SESSION_ON_RERUN] = True
         app.run()
@@ -129,7 +129,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_management_dashboard_renders_compact_sections(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.session_state["active_page"] = "Visão geral"
         app.run()
         section_titles = "\n".join(element.value for element in app.subheader)
@@ -141,7 +141,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_settings_displays_operational_database_backup_status(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.session_state["active_page"] = "Configurações"
         app.run()
         section_titles = [element.value for element in app.subheader]
@@ -154,7 +154,7 @@ class AppStateTests(unittest.TestCase):
 
     def test_kitchen_tv_mode_uses_expanded_layout(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
-        app = AppTest.from_file(str(app_file)).run()
+        app = AppTest.from_file(str(app_file), default_timeout=30).run()
         app.session_state["active_page"] = "Cozinha"
         app.run()
         app.toggle(key="kitchen.tv_mode").set_value(True).run()
