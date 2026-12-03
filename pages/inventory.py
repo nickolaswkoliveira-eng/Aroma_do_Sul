@@ -4,14 +4,17 @@ import pandas as pd
 import streamlit as st
 from pandas.io.formats.style import Styler
 
-from components.layout import metric_card, section_heading
+from components.layout import flash, metric_card, section_heading
 from database.connection import get_session
 from models.entities import Category, Product, RecipeItem, Stock, StockMovement
-from services.domain import audit, move_stock, purchase_recommendations, stock_level
+from services.domain import (
+    KIND_PREPARED, KIND_READY, KIND_SUPPLY, audit, classify_products, move_stock, purchase_recommendations,
+    stock_level,
+)
 from utils.formatting import currency, date_time, quantity
 from utils.session_state import (
-    persistent_checkbox, persistent_number_input, persistent_selectbox,
-    persistent_text_input,
+    persist_value, persistent_checkbox, persistent_number_input, persistent_segmented_control,
+    persistent_selectbox, persistent_text_input,
 )
 
 
@@ -36,6 +39,10 @@ def _render_recipe_content(session: Session) -> None:
                                            key="inventory.recipe.product", default=sellable[0].id,
                                            format_func=lambda value: f"{sellable_by_id[value].code} · {sellable_by_id[value].name}")
     sold_product = sellable_by_id[sold_product_id]
+    if sold_product.requires_preparation is False:
+        st.info(f"{sold_product.name} está cadastrado como **pronto para venda**: sai direto do estoque, sem cozinha "
+                "e sem ficha técnica. Para usar ficha técnica, altere para \"Preparado na hora\" em Produtos > Editar.")
+        return
     responsible = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
     recipes = session.scalars(select(RecipeItem).where(RecipeItem.product_id == sold_product.id)
                               .order_by(RecipeItem.id)).all()
@@ -87,6 +94,185 @@ def _render_recipe_content(session: Session) -> None:
         st.rerun(scope="fragment")
 
 
+KIND_CHOICES = {
+    "Pronto para venda": (KIND_READY, "Água, refrigerante, chocolate… Sai direto do estoque e **não passa pela cozinha**."),
+    "Preparado na hora": (KIND_PREPARED, "Café, lanche, sobremesa… Vai para a cozinha e baixa os ingredientes da **ficha técnica**."),
+    "Insumo": (KIND_SUPPLY, "Ingrediente usado nas receitas (grão de café, leite, pão). **Não é vendido** direto."),
+}
+CODE_PREFIX = {KIND_READY: "PRT", KIND_PREPARED: "PRD", KIND_SUPPLY: "INS"}
+UNITS = ["un", "kg", "g", "L", "ml", "fatia", "porção"]
+
+
+def _next_product_code(session: Session, prefix: str) -> str:
+    highest = 0
+    for (code,) in session.execute(select(Product.code).where(Product.code.like(f"{prefix}%"))):
+        digits = code[len(prefix):]
+        if digits.isdigit():
+            highest = max(highest, int(digits))
+    return f"{prefix}{highest + 1:03d}"
+
+
+def _render_category_form(session: Session, responsible: str) -> None:
+    with st.expander("Cadastrar categoria"):
+        category_name = persistent_text_input("Nome da categoria", key="inventory.category.new_name")
+        if st.button("Adicionar categoria", key="inventory.category.submit"):
+            if not category_name.strip():
+                st.error("Informe o nome da categoria.")
+            elif session.scalar(select(Category).where(Category.name == category_name.strip())):
+                st.error("Esta categoria já existe.")
+            else:
+                session.add(Category(name=category_name.strip()))
+                audit(session, "Categoria cadastrada", category_name.strip(), responsible)
+                session.commit()
+                flash("Categoria criada.", "🏷️")
+                st.rerun()
+
+
+def _render_product_registration(session: Session, categories: list[Category], responsible: str) -> None:
+    """Cadastro em um passo: primeiro o tipo, depois só os campos que fazem sentido para ele."""
+    choice = persistent_segmented_control("O que você vai cadastrar?", list(KIND_CHOICES),
+                                          key="inventory.product.kind", default="Pronto para venda")
+    kind, help_text = KIND_CHOICES[choice]
+    st.caption(help_text)
+    if not categories:
+        st.warning("Cadastre uma categoria antes de cadastrar produtos.")
+        return
+    names = [category.name for category in categories]
+    default_category = names.index("Insumos") if kind == KIND_SUPPLY and "Insumos" in names else 0
+    with st.form(f"inventory.product.form.{kind}", clear_on_submit=True):
+        name = st.text_input("Nome", placeholder={"Pronto": "Ex.: Água mineral 500 ml",
+                                                  "Preparado": "Ex.: Café com leite",
+                                                  "Insumo": "Ex.: Leite integral"}[kind])
+        category_name = st.selectbox("Categoria", names, index=default_category)
+        price = cost = initial = minimum = 0.0
+        unit = "un"
+        if kind in (KIND_READY, KIND_PREPARED):
+            price = st.number_input("Preço de venda (R$)", min_value=0.0, step=0.5, format="%.2f")
+        if kind == KIND_READY:
+            cost_column, stock_column, minimum_column = st.columns(3)
+            cost = cost_column.number_input("Custo (R$)", min_value=0.0, step=0.5, format="%.2f")
+            initial = stock_column.number_input("Em estoque agora", min_value=0.0, step=1.0)
+            minimum = minimum_column.number_input("Avisar quando restar", min_value=0.0, step=1.0)
+        elif kind == KIND_SUPPLY:
+            unit = st.selectbox("Unidade", UNITS)
+            cost_column, stock_column, minimum_column = st.columns(3)
+            cost = cost_column.number_input("Custo por unidade (R$)", min_value=0.0, step=0.5, format="%.2f")
+            initial = stock_column.number_input("Em estoque agora", min_value=0.0, step=1.0)
+            minimum = minimum_column.number_input("Avisar quando restar", min_value=0.0, step=1.0)
+        else:
+            st.caption("O custo é calculado pela ficha técnica; você monta os ingredientes logo depois.")
+        with st.expander("Opções avançadas"):
+            custom_code = st.text_input("Código (deixe em branco para gerar automaticamente)")
+            if kind == KIND_READY:
+                unit = st.selectbox("Unidade", UNITS, key=f"inventory.product.unit.{kind}")
+        submitted = st.form_submit_button("Cadastrar", type="primary")
+    if not submitted:
+        return
+    name, custom_code = name.strip(), custom_code.strip()
+    if not name:
+        st.error("Informe o nome.")
+    elif kind != KIND_SUPPLY and price <= 0:
+        st.error("Informe o preço de venda.")
+    elif session.scalar(select(Product.id).where(func.lower(Product.name) == name.lower())):
+        st.error("Já existe um produto com esse nome.")
+    elif custom_code and session.scalar(select(Product.id).where(Product.code == custom_code)):
+        st.error("Este código já está em uso.")
+    else:
+        category = next(item for item in categories if item.name == category_name)
+        product = Product(
+            code=custom_code or _next_product_code(session, CODE_PREFIX[kind]), name=name, category_id=category.id,
+            unit=unit, cost_price=cost, sale_price=price,
+            requires_preparation={KIND_READY: False, KIND_PREPARED: True, KIND_SUPPLY: None}[kind],
+        )
+        session.add(product)
+        session.flush()
+        if kind != KIND_PREPARED:  # produto preparado baixa os ingredientes; só pronto e insumo têm saldo próprio
+            session.add(Stock(product_id=product.id, quantity=initial, minimum_quantity=minimum))
+            session.add(StockMovement(product_id=product.id, movement_type="Entrada", quantity=initial,
+                                      reason="Saldo inicial do cadastro", responsible=responsible))
+        audit(session, "Produto cadastrado", f"{product.code} · {name} ({kind})", responsible)
+        session.commit()
+        if kind == KIND_PREPARED:
+            persist_value("inventory.recipe.product", product.id)
+            st.session_state["inventory.recipe.product"] = product.id
+            flash(f"{name} cadastrado. Agora monte os ingredientes na aba Ficha técnica.", "📝")
+        else:
+            flash(f"{name} cadastrado.", "✅")
+        st.rerun()
+
+
+def _render_product_edit(session: Session, categories: list[Category], responsible: str) -> None:
+    products = session.scalars(select(Product).order_by(Product.name)).all()
+    if not products:
+        return
+    categories_by_id = {category.id: category for category in categories}
+    kinds = classify_products(session, products)
+    by_id = {product.id: product for product in products}
+    with st.expander("Editar produto, preço e estoque mínimo"):
+        selected_id = persistent_selectbox(
+            "Produto para editar", list(by_id), key="inventory.edit.product", default=products[0].id,
+            format_func=lambda value: f"{by_id[value].name} · {kinds[value]}")
+        product = by_id[selected_id]
+        stock = session.scalar(select(Stock).where(Stock.product_id == product.id))
+        key = f"inventory.edit.{product.id}"
+        name = persistent_text_input("Nome", key=f"{key}.name", default=product.name)
+        category_id = persistent_selectbox(
+            "Categoria", list(categories_by_id), key=f"{key}.category",
+            default=product.category_id if product.category_id in categories_by_id else categories[0].id,
+            format_func=lambda value: categories_by_id[value].name) if categories else None
+        unit = persistent_selectbox("Unidade", list(dict.fromkeys([product.unit, *UNITS])), key=f"{key}.unit",
+                                    default=product.unit)
+        sellable = float(product.sale_price or 0) > 0
+        sold_as = None
+        if sellable:
+            sold_as = persistent_selectbox(
+                "Como é vendido", ["Pronto para venda", "Preparado na hora"], key=f"{key}.kind",
+                default="Preparado na hora" if kinds[product.id] == KIND_PREPARED else "Pronto para venda",
+                help="Pronto: sai direto do estoque, sem passar pela cozinha. Preparado: vai para a cozinha e usa a ficha técnica.")
+        first, second = st.columns(2)
+        with first:
+            cost = persistent_number_input("Custo", key=f"{key}.cost", default=float(product.cost_price),
+                                           min_value=0.0, step=0.5)
+        with second:
+            sale = persistent_number_input("Venda", key=f"{key}.sale", default=float(product.sale_price),
+                                           min_value=0.0, step=0.5)
+        minimum = persistent_number_input("Estoque mínimo", key=f"{key}.minimum",
+                                          default=float(stock.minimum_quantity if stock else 0), min_value=0.0, step=1.0)
+        active = persistent_checkbox("Produto ativo", key=f"{key}.active", default=product.active)
+        if st.button("Salvar alterações", type="primary", key=f"{key}.submit"):
+            previous_cost, previous_sale = product.cost_price, product.sale_price
+            product.name = name.strip()
+            product.category_id = category_id
+            product.unit = unit
+            product.cost_price = cost
+            product.sale_price = sale
+            product.active = active
+            if sellable and sale > 0:
+                product.requires_preparation = sold_as == "Preparado na hora"
+            tracks_own_stock = sale <= 0 or sold_as == "Pronto para venda"
+            if stock is None and tracks_own_stock:
+                stock = Stock(product_id=product.id, quantity=0, minimum_quantity=minimum)
+                session.add(stock)
+            elif stock is not None:
+                stock.minimum_quantity = minimum
+            if previous_cost != cost or previous_sale != sale:
+                audit(session, "Preço de produto alterado",
+                      f"{product.code}: custo {previous_cost:.2f} → {cost:.2f}; venda {previous_sale:.2f} → {sale:.2f}",
+                      responsible)
+            audit(session, "Produto atualizado", f"{product.code} · {product.name}", responsible)
+            session.commit()
+            flash("Produto atualizado.", "✅")
+            st.rerun()
+
+
+def _render_products_tab(session: Session) -> None:
+    responsible = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
+    categories = session.scalars(select(Category).order_by(Category.name)).all()
+    _render_category_form(session, responsible)
+    _render_product_registration(session, categories, responsible)
+    _render_product_edit(session, categories, responsible)
+
+
 def render(session: Session) -> None:
     section_heading("Estoque", "Visibilidade de saldo, custo e risco operacional")
     rows = session.execute(select(Product, Stock).join(Stock, Stock.product_id == Product.id).order_by(Product.name)).all()
@@ -132,9 +318,11 @@ def render(session: Session) -> None:
     with tabs[0]:
         if rows:
             data = []
+            kinds = classify_products(session, [product for product, _ in rows])
             for product, stock in rows:
                 level = stock_level(stock.quantity, stock.minimum_quantity)
-                data.append({"Código": product.code, "Produto": product.name, "Estoque": f"{quantity(stock.quantity)} {product.unit}",
+                data.append({"Código": product.code, "Produto": product.name, "Tipo": kinds[product.id],
+                             "Estoque": f"{quantity(stock.quantity)} {product.unit}",
                              "Mínimo": f"{quantity(stock.minimum_quantity)} {product.unit}", "Custo": currency(product.cost_price), "Nível": level})
             query = persistent_text_input("Pesquisar estoque", key="inventory.search", placeholder="Produto ou código")
             table = pd.DataFrame(data)
@@ -185,125 +373,12 @@ def render(session: Session) -> None:
                 try:
                     move_stock(session, product.id, movement_type, amount, reason,
                                st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"))
-                    st.success("Movimentação registrada e auditada.")
+                    flash("Movimentação registrada e auditada.", "📦")
                     st.rerun()
                 except ValueError as error:
                     st.error(str(error))
     with tabs[2]:
-        categories = session.scalars(select(Category).order_by(Category.name)).all()
-        with st.expander("Cadastrar categoria"):
-            category_name = persistent_text_input("Nome da categoria", key="inventory.category.new_name")
-            if st.button("Adicionar categoria", key="inventory.category.submit"):
-                if not category_name.strip():
-                    st.error("Informe o nome da categoria.")
-                elif session.scalar(select(Category).where(Category.name == category_name.strip())):
-                    st.error("Esta categoria já existe.")
-                else:
-                    session.add(Category(name=category_name.strip()))
-                    audit(session, "Categoria cadastrada", category_name.strip(),
-                          st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"))
-                    session.commit()
-                    st.success("Categoria criada.")
-                    st.rerun()
-        categories_by_id = {category.id: category for category in categories}
-        code_column, name_column = st.columns(2)
-        with code_column:
-            code = persistent_text_input("Código", key="inventory.product.code")
-        with name_column:
-            name = persistent_text_input("Nome", key="inventory.product.name")
-        category_column, unit_column = st.columns(2)
-        with category_column:
-            category_id = persistent_selectbox("Categoria", list(categories_by_id), key="inventory.product.category",
-                                               default=categories[0].id if categories else None,
-                                               format_func=lambda value: categories_by_id[value].name) if categories else None
-        with unit_column:
-            unit = persistent_selectbox("Unidade", ["un", "kg", "g", "L", "ml", "fatia", "porção"],
-                                        key="inventory.product.unit", default="un")
-        stock_column, minimum_column = st.columns(2)
-        with stock_column:
-            initial_stock = persistent_number_input("Estoque atual", key="inventory.product.initial_stock",
-                                                    default=0.0, min_value=0.0, step=1.0)
-        with minimum_column:
-            minimum = persistent_number_input("Estoque mínimo", key="inventory.product.minimum", default=0.0,
-                                              min_value=0.0, step=1.0)
-        cost_column, sale_column = st.columns(2)
-        with cost_column:
-            cost = persistent_number_input("Preço de custo", key="inventory.product.cost", default=0.0,
-                                           min_value=0.0, step=0.5)
-        with sale_column:
-            sale = persistent_number_input("Preço de venda", key="inventory.product.sale", default=0.0,
-                                           min_value=0.0, step=0.5)
-        if st.button("Cadastrar produto", type="primary", key="inventory.product.submit"):
-            if not code or not name:
-                st.error("Informe código e nome.")
-            elif session.scalar(select(Product).where(Product.code == code)):
-                st.error("Este código já está cadastrado.")
-            else:
-                product = Product(code=code, name=name, category_id=category_id,
-                                  unit=unit, cost_price=cost, sale_price=sale)
-                session.add(product)
-                session.flush()
-                session.add(Stock(product_id=product.id, quantity=initial_stock, minimum_quantity=minimum))
-                responsible = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
-                session.add(StockMovement(product_id=product.id, movement_type="Entrada", quantity=initial_stock,
-                                          reason="Saldo inicial do cadastro", responsible=responsible))
-                audit(session, "Produto cadastrado", f"{code} · {name}", responsible)
-                session.commit()
-                st.success("Produto cadastrado.")
-                st.rerun()
-        edit_products = session.scalars(select(Product).order_by(Product.name)).all()
-        if edit_products:
-            with st.expander("Editar produto, preço e estoque mínimo"):
-                edit_products_by_id = {product.id: product for product in edit_products}
-                selected_product_id = persistent_selectbox("Produto para editar", list(edit_products_by_id),
-                                                           key="inventory.edit.product",
-                                                           default=edit_products[0].id,
-                                                           format_func=lambda value: f"{edit_products_by_id[value].code} · {edit_products_by_id[value].name}")
-                selected_product = edit_products_by_id[selected_product_id]
-                selected_stock = session.scalar(select(Stock).where(Stock.product_id == selected_product.id))
-                unit_options = list(dict.fromkeys([selected_product.unit, "un", "kg", "g", "L", "ml", "fatia", "porção"]))
-                edit_key = f"inventory.edit.{selected_product.id}"
-                edit_name = persistent_text_input("Nome", key=f"{edit_key}.name", default=selected_product.name)
-                edit_category_id = persistent_selectbox("Categoria", list(categories_by_id),
-                                                        key=f"{edit_key}.category",
-                                                        default=selected_product.category_id or categories[0].id,
-                                                        format_func=lambda value: categories_by_id[value].name) if categories else None
-                edit_unit = persistent_selectbox("Unidade", unit_options, key=f"{edit_key}.unit",
-                                                default=selected_product.unit)
-                first, second = st.columns(2)
-                with first:
-                    edit_cost = persistent_number_input("Custo", key=f"{edit_key}.cost",
-                                                        default=float(selected_product.cost_price), min_value=0.0, step=0.5)
-                with second:
-                    edit_sale = persistent_number_input("Venda", key=f"{edit_key}.sale",
-                                                        default=float(selected_product.sale_price), min_value=0.0, step=0.5)
-                edit_minimum = persistent_number_input("Estoque mínimo", key=f"{edit_key}.minimum",
-                                                       default=float(selected_stock.minimum_quantity if selected_stock else 0),
-                                                       min_value=0.0, step=1.0)
-                edit_active = persistent_checkbox("Produto ativo", key=f"{edit_key}.active",
-                                                  default=selected_product.active)
-                if st.button("Salvar alterações", type="primary", key=f"{edit_key}.submit"):
-                    previous_cost, previous_sale = selected_product.cost_price, selected_product.sale_price
-                    selected_product.name = edit_name.strip()
-                    selected_product.category_id = edit_category_id
-                    selected_product.unit = edit_unit
-                    selected_product.cost_price = edit_cost
-                    selected_product.sale_price = edit_sale
-                    selected_product.active = edit_active
-                    if selected_stock is None:
-                        selected_stock = Stock(product_id=selected_product.id, quantity=0, minimum_quantity=edit_minimum)
-                        session.add(selected_stock)
-                    else:
-                        selected_stock.minimum_quantity = edit_minimum
-                    responsible = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
-                    if previous_cost != edit_cost or previous_sale != edit_sale:
-                        audit(session, "Preço de produto alterado",
-                              f"{selected_product.code}: custo {previous_cost:.2f} → {edit_cost:.2f}; venda {previous_sale:.2f} → {edit_sale:.2f}",
-                              responsible)
-                    audit(session, "Produto atualizado", f"{selected_product.code} · {selected_product.name}", responsible)
-                    session.commit()
-                    st.success("Produto atualizado.")
-                    st.rerun()
+        _render_products_tab(session)
     with tabs[3]:
         _render_recipe_tab()
     with tabs[4]:

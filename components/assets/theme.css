@@ -172,7 +172,22 @@ div[class*="st-key-kpi_"] { background: var(--surface); border: 1px solid var(--
 div[class*="st-key-kpi_"]:hover { border-color: var(--accent); box-shadow: 0 6px 16px rgba(48, 37, 29, .08); }
 div[class*="st-key-kpi_alert_"] { border-left: 4px solid #D9A441; background: #FFFCF4; }
 div[class*="st-key-kpi_"] [data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; }
-.insight-card { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: .9rem 1rem; min-height: 100px; }
+.insight-card { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; padding: .9rem 1rem; min-height: 170px; margin-bottom: .45rem; }
+.insight-card--critical { border-left-color: #B3402F; background: #FFF7F5; }
+.insight-card--warning { border-left-color: #D9A441; background: #FFFCF4; }
+.insight-card--opportunity { border-left-color: #3F6B52; background: #F4FAF6; }
+.insight-card--info { border-left-color: #A8947F; }
+.insight-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .3rem; }
+.insight-badge { font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.insight-tag { font-size: .72rem; color: var(--muted); }
+.insight-value { color: var(--espresso); font-size: 1.9rem; font-weight: 650; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.insight-what { color: var(--ink); font-size: .92rem; margin: .3rem 0 .45rem; }
+.insight-action { color: var(--muted); font-size: .84rem; }
+.insight-summary { display: flex; flex-wrap: wrap; gap: .5rem; margin: .2rem 0 1rem; }
+.insight-chip { border-radius: 999px; padding: .25rem .7rem; font-size: .8rem; font-weight: 650; border: 1px solid var(--line); background: var(--surface); }
+.insight-chip--critical { background: #FCE8E5; color: #8E332A; border-color: #F2C9C3; }
+.insight-chip--warning { background: #FFF3D7; color: #7C5200; border-color: #F0DCAA; }
+.insight-chip--opportunity { background: #E8F3EA; color: #315D3B; border-color: #C5DFCB; }
 [class*="st-key-order_summary_panel"] { position: sticky; top: 1rem; }
 @media (max-width: 720px) {
   .block-container { padding: .75rem .9rem 2rem; }

@@ -196,6 +196,7 @@ def main() -> None:
         )
         # Módulos operacionais ficam sempre visíveis na barra; o restante vai para "Mais".
         primary_items, groups = navigation_layout(visible)
+        st.session_state["_visible_pages"] = list(visible)  # as páginas permitem atalhos só para o que o perfil acessa
         profile_name = "Homologação" if MODO_HOMOLOGACAO else current_user.full_name
         if st.session_state.active_page == "Início":
             requested_page = st.query_params.get("pagina")

@@ -73,15 +73,34 @@ def _stock_requirements(session: Session, product_quantities: dict[int, int]) ->
     return required
 
 
-def _products_require_preparation(session: Session, product_ids: set[int]) -> bool:
-    if not product_ids:
-        return False
-    recipes = session.scalars(
-        select(RecipeItem).where(RecipeItem.product_id.in_(product_ids))
-    ).all()
-    if not recipes:
-        return False
-    return any(recipe.ingredient_id != recipe.product_id for recipe in recipes)
+KIND_READY, KIND_PREPARED, KIND_SUPPLY = "Pronto", "Preparado", "Insumo"
+
+
+def product_requires_preparation(session: Session, product: Product) -> bool:
+    """Produto preparado passa pela cozinha; produto pronto (água, refrigerante) sai direto do estoque.
+
+    O campo explícito manda. Quando está vazio (produtos antigos), vale a regra anterior:
+    ter ficha técnica significa que é preparado.
+    """
+    if product.requires_preparation is not None:
+        return bool(product.requires_preparation)
+    return session.scalar(select(RecipeItem.id).where(
+        RecipeItem.product_id == product.id, RecipeItem.ingredient_id != RecipeItem.product_id).limit(1)) is not None
+
+
+def classify_products(session: Session, products: list[Product]) -> dict[int, str]:
+    """Insumo (não é vendido), Pronto ou Preparado, para exibição e filtros."""
+    with_recipe = set(session.scalars(select(RecipeItem.product_id).where(
+        RecipeItem.ingredient_id != RecipeItem.product_id)).all())
+    kinds = {}
+    for product in products:
+        if float(product.sale_price or 0) <= 0:
+            kinds[product.id] = KIND_SUPPLY
+        elif product.requires_preparation is None:
+            kinds[product.id] = KIND_PREPARED if product.id in with_recipe else KIND_READY
+        else:
+            kinds[product.id] = KIND_PREPARED if product.requires_preparation else KIND_READY
+    return kinds
 
 
 def _consume_order_stock(
@@ -205,6 +224,7 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
     if cash is None:
         raise ValueError("Caixa fechado. Abra um turno para registrar novos pedidos.")
     requested: dict[int, int] = {}
+    needs_prep: dict[int, bool] = {}
     total_parts: list[float] = []
     for entry in items:
         product = session.get(Product, int(entry["product_id"]))
@@ -212,6 +232,12 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
         if product is None or not product.active or quantity < 1:
             raise ValueError("Produto ou quantidade inválida.")
         requested[product.id] = requested.get(product.id, 0) + quantity
+        needs_prep[product.id] = product_requires_preparation(session, product)
+        if needs_prep[product.id] and session.scalar(select(RecipeItem.id).where(
+                RecipeItem.product_id == product.id).limit(1)) is None and session.scalar(
+                select(Stock.id).where(Stock.product_id == product.id)) is None:
+            raise ValueError(f"{product.name} ainda não tem ficha técnica. "
+                             "Monte os ingredientes em Estoque > Ficha técnica antes de vender.")
         total_parts.append(money_float(money(product.sale_price) * quantity))
     total = money_float(money_sum(total_parts))
     required_stock = _stock_requirements(session, requested)
@@ -221,7 +247,7 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
         product = session.get(Product, product_id)
         if stock is None or stock.quantity < quantity:
             raise ValueError(f"Estoque insuficiente: {product.name if product else 'produto/ingrediente'}.")
-    requires_preparation = _products_require_preparation(session, set(requested))
+    requires_preparation = any(needs_prep.values())
     customer = session.get(Customer, comanda.customer_id) if comanda and comanda.customer_id else None
     if comanda is None and (customer_name.strip() or phone.strip()):
         customer = Customer(name=customer_name.strip() or "Cliente", phone=phone.strip())
@@ -239,7 +265,8 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
         product = session.get(Product, int(entry["product_id"]))
         quantity = int(entry["quantity"])
         session.add(OrderItem(order_id=order.id, product_id=product.id, quantity=quantity,
-                              unit_price=product.sale_price, notes=entry.get("notes", "")))
+                              unit_price=product.sale_price, notes=entry.get("notes", ""),
+                              requires_preparation=needs_prep[product.id]))
     order.total = total
     if comanda is not None:
         session.add(ComandaOrder(comanda_id=comanda.id, order_id=order.id))
@@ -257,6 +284,12 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
             session.add(comanda)
             session.flush()
             session.add(ComandaOrder(comanda_id=comanda.id, order_id=order.id))
+    else:
+        # Pedido misto: o que é pronto (água, refrigerante) não espera a cozinha e já baixa o estoque agora.
+        ready_quantities = {pid: qty for pid, qty in requested.items() if not needs_prep[pid]}
+        if ready_quantities:
+            _consume_order_stock(session, _stock_requirements(session, ready_quantities), order.id,
+                                 responsible, "Baixa imediata de itens prontos do pedido")
     audit(session, "Pedido criado", f"Pedido #{order.id} | Total R$ {total:.2f}", responsible)
     session.commit()
     return order
@@ -273,7 +306,8 @@ def update_order_status(session: Session, order: Order, new_status: str,
     if new_status != next_status:
         raise ValueError(f"O próximo status permitido é {next_status or 'nenhum'}.")
     if new_status == "Em preparo" and locked_order.started_at is None:
-        order_items = session.scalars(select(OrderItem).where(OrderItem.order_id == locked_order.id)).all()
+        order_items = session.scalars(select(OrderItem).where(
+            OrderItem.order_id == locked_order.id, OrderItem.requires_preparation.is_(True))).all()
         product_quantities: dict[int, int] = {}
         for item in order_items:
             product_quantities[item.product_id] = product_quantities.get(item.product_id, 0) + item.quantity
@@ -318,11 +352,14 @@ def cancel_order(session: Session, order: Order, reason: str,
     if locked_order.status == "Finalizado":
         raise ValueError("Pedidos finalizados não podem ser cancelados; registre um estorno.")
 
-    if locked_order.started_at is not None:
-        items = session.scalars(select(OrderItem).where(OrderItem.order_id == locked_order.id)).all()
-        product_quantities: dict[int, int] = {}
-        for item in items:
-            product_quantities[item.product_id] = product_quantities.get(item.product_id, 0) + item.quantity
+    items = session.scalars(select(OrderItem).where(OrderItem.order_id == locked_order.id)).all()
+    returned: dict[int, int] = {}
+    for item in items:
+        # Itens prontos baixaram no pedido; os preparados só baixam quando o preparo começa.
+        if not item.requires_preparation or locked_order.started_at is not None:
+            returned[item.product_id] = returned.get(item.product_id, 0) + item.quantity
+    if returned:
+        product_quantities = returned
         required_stock = _stock_requirements(session, product_quantities)
         _lock_stocks(session, set(required_stock))
         for product_id, quantity in required_stock.items():
