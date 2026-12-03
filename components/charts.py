@@ -59,6 +59,8 @@ def apply_chart_theme(figure: Figure, single_point: bool = False) -> Figure:
         plot_bgcolor=BACKGROUND,
         font={"color": "#30251D", "family": "Inter, system-ui, sans-serif"},
         colorway=CHART_COLORS,
+        separators=",.",  # decimal "," e milhar "." (padrão brasileiro) nos rótulos e no hover
+        hoverlabel={"bgcolor": "#FFFFFF", "font": {"color": "#30251D"}, "bordercolor": "#E5D9CA"},
         margin={"l": 12, "r": 12, "t": 28, "b": 12},
         xaxis={"gridcolor": "rgba(74,53,39,0.12)", "linecolor": BEIGE_DARK,
                "tickfont": {"color": "#75685B"}},

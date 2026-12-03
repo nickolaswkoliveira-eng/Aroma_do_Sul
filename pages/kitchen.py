@@ -1,6 +1,7 @@
 from datetime import timedelta
 from sqlalchemy import func, select
 import streamlit as st
+import streamlit.components.v1 as components
 
 from components.layout import flash, metric_card, section_heading
 from database.connection import get_session
@@ -54,12 +55,50 @@ def _load_order_items_map(session, order_ids: list[int]) -> tuple[dict[int, list
     return items_by_order, products_by_id
 
 
+BEEP_SCRIPT = """
+<script>/* {nonce} */
+(function () {{
+  try {{
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctx();
+    const tone = (freq, start, length) => {{
+      const osc = ctx.createOscillator(), gain = ctx.createGain();
+      osc.type = "sine"; osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime + start);
+      gain.gain.exponentialRampToValueAtTime(0.3, ctx.currentTime + start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + start + length);
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + start); osc.stop(ctx.currentTime + start + length + 0.05);
+    }};
+    tone(880, 0, 0.18); tone(1175, 0.22, 0.30);
+  }} catch (error) {{}}
+}})();
+</script>
+"""
+
+
+def _announce_new_orders(active: list[Order]) -> None:
+    """Toast + som quando chega pedido novo. A primeira renderização só memoriza a fila atual."""
+    current_ids = {order.id for order in active if order.status == "Recebido"}
+    seen = st.session_state.get("kitchen.seen_received_ids")
+    st.session_state["kitchen.seen_received_ids"] = current_ids
+    if seen is None:
+        return
+    new_ids = sorted(current_ids - seen)
+    if not new_ids:
+        return
+    st.toast("Novo pedido na fila: " + ", ".join(f"#{order_id}" for order_id in new_ids), icon="🔔")
+    if st.session_state.get("kitchen.sound", True):
+        components.html(BEEP_SCRIPT.format(nonce=local_now().isoformat()), height=0)
+
+
 def _render_queue_content(session, responsible: str, show_auto_refresh_caption: bool = False) -> None:
     now = local_now()
     today = local_today()
     active = session.scalars(
         select(Order).where(Order.status != "Finalizado").order_by(Order.created_at)
     ).all()
+    _announce_new_orders(active)
     recent = session.scalars(select(Order).where(
         Order.created_at >= now - timedelta(days=30),
         Order.started_at.is_not(None),
@@ -176,6 +215,8 @@ def render(_session) -> None:
         return
     tv_mode = persistent_toggle("Modo TV", key="kitchen.tv_mode", default=False)
     live_refresh = persistent_toggle("Atualizar automaticamente (8s)", key="kitchen.live_refresh", default=True)
+    persistent_toggle("Aviso sonoro de pedido novo", key="kitchen.sound", default=True,
+                      help="Toca um sinal quando chega pedido. O navegador só libera o som depois de um clique na página.")
     if tv_mode:
         st.title("Modo TV · Fila da cozinha")
         st.caption("Acompanhamento ampliado · atualização automática a cada 8 segundos")

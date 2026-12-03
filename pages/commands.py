@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 import streamlit as st
 
-from components.layout import flash, metric_card, section_heading
+from components.layout import confirm_action, flash, metric_card, section_heading
 from models.entities import CashSession, Comanda, ComandaOrder, Customer, Order, OrderItem, Product
 from services.domain import (
     PAYMENT_METHODS, TABLE_MAX, apply_comanda_discount, assign_comanda_table, close_comanda,
@@ -43,13 +43,16 @@ def _render_discount_panel(session: Session, comanda: Comanda, balance: dict[str
         return
     if applied > 0:
         st.caption(f"Desconto aplicado: {currency(applied)} · {comanda.discount_reason or 'sem motivo informado'}")
+        def _remove_discount() -> None:
+            remove_comanda_discount(session, comanda, _acting_user())
+            flash("Desconto removido.", "🏷️")
+
         if st.button("Remover desconto", key=f"comanda_discount_remove_{comanda.id}"):
-            try:
-                remove_comanda_discount(session, comanda, _acting_user())
-                st.toast("Desconto removido.")
-                st.rerun()
-            except ValueError as error:
-                st.error(str(error))
+            confirm_action(
+                f"comanda_discount_remove_{comanda.id}", "Remover desconto?",
+                f"O desconto de {currency(applied)} da Comanda #{comanda.id} será removido e o total volta ao valor original.",
+                _remove_discount, confirm_label="Remover desconto",
+            )
     label = "Alterar desconto" if applied > 0 else "Dar desconto"
     if not st.toggle(label, key=f"comanda_discount_toggle_{comanda.id}"):
         return
@@ -289,14 +292,12 @@ def render(
                             closed.append(target.id)
                         except ValueError as error:
                             errors.append(f"Comanda #{target.id}: {error}")
-                    if closed:
-                        st.success(
-                            "Comandas fechadas: " + ", ".join(f"#{comanda_id}" for comanda_id in closed)
-                        )
                     for message in errors:
                         st.error(message)
                     if closed:
-                        st.rerun()
+                        flash("Comandas fechadas: " + ", ".join(f"#{comanda_id}" for comanda_id in closed), "🧾")
+                        if not errors:
+                            st.rerun()
 
     for comanda in open_comandas:
         customer_name = customers_by_id.get(comanda.customer_id, "Cliente sem cadastro")

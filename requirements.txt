@@ -1,11 +1,14 @@
-streamlit>=1.40
-SQLAlchemy>=2.0
-plotly>=5.24
-pandas>=2.2
-openpyxl>=3.1
-passlib[bcrypt]>=1.7.4
-qrcode[pil]>=7.4
-alembic>=1.14
-psycopg[binary]>=3.2
-cryptography>=43
-fpdf2>=2.8
+# Versões travadas na faixa testada (compatíveis dentro do mesmo minor).
+# Para atualizar: instale a nova versão, rode `pytest` e ajuste aqui.
+streamlit~=1.65.0
+SQLAlchemy~=2.1.5
+plotly~=7.1.0
+pandas~=3.0.6
+openpyxl~=3.1.5
+passlib[bcrypt]~=1.7.4
+bcrypt~=5.0.0
+qrcode[pil]~=8.2
+alembic~=1.20.1
+psycopg[binary]~=3.3.6
+cryptography~=50.0.2
+fpdf2~=2.8.9

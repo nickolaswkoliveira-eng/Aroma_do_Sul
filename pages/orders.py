@@ -11,7 +11,7 @@ from services.kitchen_ticket import build_kitchen_ticket_html
 from utils.clock import local_today
 from utils.formatting import currency, date_time
 from utils.session_state import (
-    persist_value, persistent_number_input, persistent_selectbox, persistent_text_input,
+    persist_value, persistent_selectbox, persistent_text_input,
     persistent_widget, persistent_toggle,
 )
 
@@ -24,6 +24,41 @@ div[class*="st-key-quick_add_"] button {
 }
 </style>
 """
+
+
+def _change_cart_quantity(product_id: int, delta: int) -> None:
+    cart = st.session_state.cart
+    item = cart.get(product_id, {"quantity": 0, "notes": ""})
+    item["quantity"] += delta
+    if item["quantity"] <= 0:
+        cart.pop(product_id, None)
+        st.session_state.pop(f"orders.cart_note.{product_id}", None)
+    else:
+        cart[product_id] = item
+
+
+def _render_cart_line(product_id: int, product: Product, item: dict, quick_mode: bool) -> None:
+    """Linha única do carrinho: nome, total, − / + / × e observação (apenas no balcão)."""
+    line, decrease, increase, remove = st.columns([4, 1, 1, 1], vertical_alignment="center")
+    line.markdown(f"**{item['quantity']}× {product.name}**  \n{currency(product.sale_price * item['quantity'])}")
+    changed = False
+    if decrease.button("−", key=f"decrease_order_item_{product_id}", help="Diminuir quantidade", width="stretch"):
+        _change_cart_quantity(product_id, -1)
+        changed = True
+    if increase.button("+", key=f"increase_order_item_{product_id}", help="Aumentar quantidade", width="stretch"):
+        _change_cart_quantity(product_id, 1)
+        changed = True
+    if remove.button("×", key=f"remove_order_item_{product_id}", help="Remover item", width="stretch"):
+        st.session_state.cart.pop(product_id, None)
+        st.session_state.pop(f"orders.cart_note.{product_id}", None)
+        changed = True
+    if changed:
+        st.rerun(scope="fragment")
+    if quick_mode:
+        return
+    with st.popover(f"📝 {item['notes']}" if item.get("notes") else "📝 Observação", use_container_width=True):
+        item["notes"] = st.text_input("Observação do item", value=item.get("notes", ""),
+                                      key=f"orders.cart_note.{product_id}", placeholder="Ex.: sem açúcar")
 
 
 def _query_table_number(raw_value: str | None) -> int | None:
@@ -235,31 +270,30 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                             width="stretch",
                             disabled=not cash_open,
                         ):
-                            current = st.session_state.cart.get(product.id, {"quantity": 0, "notes": ""})
-                            current["quantity"] += 1
-                            st.session_state.cart[product.id] = current
+                            _change_cart_quantity(product.id, 1)
                         st.caption(f"{product.code} · {category_by_id.get(product.category_id, 'Produto')}")
                     else:
                         with st.container(key=f"product_card_{product.id}"):
                             stock = stock_by_product.get(product.id)
                             stock_label = f"{stock.quantity:g} {product.unit} em estoque" if stock else "Sem saldo cadastrado"
                             st.markdown(f'<div class="product-card"><div class="panel-label">{category_by_id.get(product.category_id, "Produto")}</div><div class="module-title">{product.name}</div><div class="panel-value">{currency(product.sale_price)}</div><div class="panel-note">{product.code} · {stock_label}</div></div>', unsafe_allow_html=True)
-                            if st.button("★" if product.id in favorites else "☆", key=f"favorite_{product.id}",
-                                         help="Remover dos favoritos" if product.id in favorites else "Adicionar aos favoritos"):
-                                if product.id in favorites:
-                                    favorites.remove(product.id)
-                                else:
-                                    favorites.add(product.id)
-                                st.rerun(scope="fragment")
-                            quantity = persistent_number_input("Quantidade", key=f"orders.quantity.{product.id}",
-                                                               default=1, min_value=1, max_value=50)
-                            note = persistent_text_input("Observação", key=f"orders.note.{product.id}",
-                                                         placeholder="Ex.: sem açúcar")
-                            if st.button("Adicionar", key=f"add_{product.id}", width="stretch", disabled=not cash_open):
-                                current = st.session_state.cart.get(product.id, {"quantity": 0, "notes": note})
-                                current["quantity"] += int(quantity)
-                                current["notes"] = note
-                                st.session_state.cart[product.id] = current
+                            favorite_column, add_column = st.columns([1, 3], vertical_alignment="center")
+                            with favorite_column:
+                                if st.button("★" if product.id in favorites else "☆", key=f"favorite_{product.id}",
+                                             width="stretch",
+                                             help="Remover dos favoritos" if product.id in favorites else "Adicionar aos favoritos"):
+                                    if product.id in favorites:
+                                        favorites.remove(product.id)
+                                    else:
+                                        favorites.add(product.id)
+                                    st.rerun(scope="fragment")
+                            with add_column:
+                                in_cart = st.session_state.cart.get(product.id, {}).get("quantity", 0)
+                                if st.button(f"＋ Adicionar{f' · {in_cart} no pedido' if in_cart else ''}",
+                                             key=f"add_{product.id}", width="stretch", type="primary" if in_cart else "secondary",
+                                             disabled=not cash_open):
+                                    _change_cart_quantity(product.id, 1)
+                                    st.toast(f"{product.name} adicionado", icon="🛒")
         if page_count > 1:
             previous, page_label, next_button = st.columns([1, 2, 1])
             if previous.button("←", help="Produtos anteriores", disabled=catalog_page <= 1, key="orders.catalog.previous"):
@@ -283,31 +317,7 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                 product = products_by_id.get(product_id)
                 if not product:
                     continue
-                if quick_mode:
-                    line, decrease, increase, remove = st.columns([4, 1, 1, 1])
-                    line.markdown(f"**{item['quantity']}× {product.name}**  \n{currency(product.sale_price * item['quantity'])}")
-                    if decrease.button("−", key=f"decrease_order_item_{product_id}", help="Diminuir quantidade"):
-                        item["quantity"] -= 1
-                        if item["quantity"] <= 0:
-                            st.session_state.cart.pop(product_id, None)
-                        else:
-                            st.session_state.cart[product_id] = item
-                        st.rerun(scope="fragment")
-                    if increase.button("+", key=f"increase_order_item_{product_id}", help="Aumentar quantidade"):
-                        item["quantity"] += 1
-                        st.session_state.cart[product_id] = item
-                        st.rerun(scope="fragment")
-                    if remove.button("×", key=f"remove_order_item_{product_id}", help="Remover item"):
-                        st.session_state.cart.pop(product_id, None)
-                        st.rerun(scope="fragment")
-                else:
-                    line, remove = st.columns([5, 1])
-                    line.markdown(f"**{item['quantity']}× {product.name}**  \n{currency(product.sale_price * item['quantity'])}")
-                    if remove.button("×", key=f"remove_order_item_{product_id}", help="Remover item"):
-                        st.session_state.cart.pop(product_id, None)
-                        st.rerun(scope="fragment")
-                if item.get("notes"):
-                    st.caption(item["notes"])
+                _render_cart_line(product_id, product, item, quick_mode)
             st.divider()
             st.write(f"Subtotal · {currency(subtotal)}")
             st.write(f"Descontos · {currency(discount)}")
@@ -385,6 +395,8 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                                            comanda_id=selected_comanda_id,
                                            table_number=selected_table_number)
                     st.session_state.cart = {}
+                    for stale_key in [key for key in st.session_state if str(key).startswith("orders.cart_note.")]:
+                        st.session_state.pop(stale_key, None)
                     table_suffix = f" · Mesa {created.table_number:02d}" if created.table_number is not None else ""
                     outcome = (
                         "registrado com entrega imediata." if created.status == "Finalizado"

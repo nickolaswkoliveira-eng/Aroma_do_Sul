@@ -10,7 +10,8 @@ from config import (
 )
 from database.connection import get_session, init_database
 from models.entities import Role, User
-from pages import cash, commands, dashboard, finance, intelligence, inventory, kitchen, orders, reports, settings, users
+from pages import commands, dashboard
+from pages.registry import enabled_modules, navigation_layout, visible_modules
 from services.auth import (
     authenticate, can_access, create_user, issue_user_session,
     restore_user_from_session_token,
@@ -18,18 +19,6 @@ from services.auth import (
 )
 from utils.auth_cookie import clear_session_cookie, read_session_cookie, write_session_cookie
 from utils.session_state import RESET_SESSION_ON_RERUN, initialize_app_state, persistent_text_input
-
-
-MODULES = {
-    "Pedidos": (orders.render, "orders", "🛒", "Registre pedidos, clientes e observações."),
-    "Comandas": (commands.render, "orders", "🧾", "Acompanhe contas abertas e receba no caixa."),
-    "Cozinha": (kitchen.render, "kitchen:view", "👨‍🍳", "Acompanhe preparo e andamento em tempo real."),
-    "Estoque": (inventory.render, "inventory", "📦", "Produtos, insumos e fichas técnicas."),
-    "Caixa": (cash.render, "cash", "💰", "Abertura, movimentos e fechamento do turno."),
-    "Relatórios": (reports.render, "reports", "📊", "Vendas, produtos, DRE e fluxo de caixa."),
-    "Central de Inteligência": (intelligence.render, "intelligence", "🧠", "Insights automáticos sobre a operação."),
-    "Configurações": (settings.render, "settings", "⚙️", "Ambiente, módulos e preferências."),
-}
 
 
 def _login(session):
@@ -191,66 +180,22 @@ def main() -> None:
             role_name = session.get(Role, current_user.role_id).name
             st.session_state.current_role = role_name
             st.session_state.acting_user = current_user.full_name
-        enabled_modules = dict(MODULES)
-        if not MODULO_INTELIGENCIA:
-            enabled_modules.pop("Central de Inteligência", None)
-        if MODULO_FINANCEIRO:
-            enabled_modules["Financeiro"] = (finance.render, "finance", "🧾", "Contas, compromissos e projeções financeiras.")
-        if MODULO_USUARIOS and not MODO_HOMOLOGACAO:
-            enabled_modules["Usuários"] = (users.render, "*", "👤", "Usuários, perfis e permissões.")
-        if not MODULO_DRE:
-            st.session_state.reports_hide_dre = True
-        else:
-            st.session_state.reports_hide_dre = False
-        if not MODULO_INTELIGENCIA:
-            st.session_state.reports_hide_intelligence = True
-        else:
-            st.session_state.reports_hide_intelligence = False
-        quick_access_mode = st.query_params.get("acesso") == "atendimento"
-        visible = {}
-        for name, target in enabled_modules.items():
-            permission = target[1]
-            if MODO_HOMOLOGACAO or permission is None:
-                visible[name] = target
-            elif name in ("Pedidos", "Comandas") and (can_access(session, current_user, "orders") or can_access(session, current_user, "orders:create")):
-                visible[name] = target
-            elif name == "Comandas" and can_access(session, current_user, "cash"):
-                visible[name] = target
-            elif name == "Relatórios" and can_access(session, current_user, "reports"):
-                visible[name] = target
-            elif name == "Configurações" and current_user and can_access(session, current_user, "settings"):
-                visible[name] = target
-            elif can_access(session, current_user, permission):
-                visible[name] = target
-
-        if quick_access_mode:
-            allowed = {"Pedidos", "Comandas", "Cozinha"}
-            visible = {name: target for name, target in visible.items() if name in allowed}
-
-        if "Relatórios" in visible:
-            visible["Visão geral"] = (dashboard.render, "reports", "◷", "Indicadores gerenciais do negócio.")
-
-        # Módulos operacionais ficam sempre visíveis na barra; o restante vai para "Mais".
-        primary_items = [name for name in ("Pedidos", "Comandas", "Cozinha", "Caixa", "Estoque")
-                         if name in visible]
-        management_items = []
-        if "Visão geral" in visible:
-            management_items.append(("Visão geral", "Visão geral"))
-        for name in ("Relatórios", "Financeiro"):
-            if name in visible:
-                management_items.append((name, name))
-        intelligence_items = (
-            [("Central de Inteligência", "Central de Inteligência")]
-            if "Central de Inteligência" in visible else []
+        modules = enabled_modules(
+            intelligence_on=MODULO_INTELIGENCIA,
+            finance_on=MODULO_FINANCEIRO,
+            users_on=MODULO_USUARIOS and not MODO_HOMOLOGACAO,
         )
-        configuration_items = [
-            (name, name) for name in ("Configurações", "Usuários") if name in visible
-        ]
-        groups = {
-            "Gestão": management_items,
-            "Inteligência": intelligence_items,
-            "Configurações": configuration_items,
-        }
+        st.session_state.reports_hide_dre = not MODULO_DRE
+        st.session_state.reports_hide_intelligence = not MODULO_INTELIGENCIA
+        quick_access_mode = st.query_params.get("acesso") == "atendimento"
+        visible = visible_modules(
+            modules,
+            lambda permission: can_access(session, current_user, permission),
+            unrestricted=MODO_HOMOLOGACAO,
+            quick_access=quick_access_mode,
+        )
+        # Módulos operacionais ficam sempre visíveis na barra; o restante vai para "Mais".
+        primary_items, groups = navigation_layout(visible)
         profile_name = "Homologação" if MODO_HOMOLOGACAO else current_user.full_name
         if st.session_state.active_page == "Início":
             requested_page = st.query_params.get("pagina")
@@ -283,7 +228,7 @@ def main() -> None:
             if st.session_state.active_page != selected:
                 st.rerun()
             return
-        render_function, _, _, _ = visible[selected]
+        render_function = visible[selected].render
         if selected == "Comandas":
             commands.render(
                 session,

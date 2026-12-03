@@ -30,35 +30,22 @@ def render_operational_home(session: Session, user_name: str, available_pages: S
                             on_navigate: Callable[[str], None]) -> None:
     hour = local_now().hour
     greeting = "Bom dia" if hour < 12 else "Boa tarde" if hour < 18 else "Boa noite"
-    first_name = user_name.split()[0] if user_name and user_name != "Homologação" else "Dener"
-    st.markdown(
-        f'<div class="home-intro"><div class="home-eyebrow">Central de operação</div>'
-        f'<div class="home-title">{greeting}, {escape(first_name)}.</div>'
-        '<div class="home-description">O que você precisa fazer agora?</div></div>',
-        unsafe_allow_html=True,
-    )
-
-    actions = [
-        ("＋  Novo pedido", "Pedidos", "primary"),
-        ("Comandas", "Comandas", "secondary"),
-        ("Cozinha", "Cozinha", "secondary"),
-        ("Caixa", "Caixa", "secondary"),
-        ("Estoque", "Estoque", "secondary"),
-    ]
-    available_actions = [action for action in actions if action[1] in available_pages]
-    if available_actions:
-        with st.container(key="home_actions"):
-            action_columns = st.columns(len(available_actions))
-            for column, (label, destination, button_type) in zip(action_columns, available_actions):
-                with column:
-                    st.button(
-                        label,
-                        key=f"home_action_{destination}",
-                        type=button_type,
-                        width="stretch",
-                        on_click=on_navigate,
-                        args=(destination,),
-                    )
+    first_name = user_name.split()[0] if user_name and user_name != "Homologação" else ""
+    greeting_text = f"{greeting}, {first_name}." if first_name else f"{greeting}."
+    # A navegação principal já está na barra superior; a home só destaca a ação mais frequente.
+    with st.container(key="home_actions"):
+        intro_column, action_column = st.columns([3, 1], vertical_alignment="center")
+        with intro_column:
+            st.markdown(
+                f'<div class="home-intro"><div class="home-eyebrow">Central de operação</div>'
+                f'<div class="home-title">{escape(greeting_text)}</div>'
+                '<div class="home-description">O que você precisa fazer agora?</div></div>',
+                unsafe_allow_html=True,
+            )
+        with action_column:
+            if "Pedidos" in available_pages:
+                st.button("＋  Novo pedido", key="home_action_Pedidos", type="primary", width="stretch",
+                          on_click=on_navigate, args=("Pedidos",))
 
     _render_operational_home_summary(session, available_pages, on_navigate)
 
@@ -66,65 +53,55 @@ def render_operational_home(session: Session, user_name: str, available_pages: S
 def _render_operational_home_summary(session: Session, available_pages: Sequence[str],
                                      on_navigate: Callable[[str], None]) -> None:
     today = local_today()
+    # (rótulo, valor, ajuda, texto do botão, destino, em alerta?) — cada indicador é também o atalho do módulo.
     summary = []
     if "Visão geral" in available_pages or "Relatórios" in available_pages:
         revenue = _sales_total_for_day(session, today)
-        summary.append(("Vendas hoje", currency(revenue), "Total recebido no caixa por comandas"))
+        destination = "Visão geral" if "Visão geral" in available_pages else "Relatórios"
+        summary.append(("Vendas hoje", currency(revenue), "Total recebido no caixa por comandas",
+                        "Ver indicadores", destination, False))
     active_orders = session.scalar(select(func.count(Order.id)).where(
         Order.status.in_(("Recebido", "Em preparo")))) or 0
-    if any(page in available_pages for page in ("Pedidos", "Cozinha")):
-        summary.append(("Pedidos em andamento", str(active_orders), "Recebidos ou em preparo"))
+    order_targets = [page for page in ("Cozinha", "Pedidos") if page in available_pages]
+    if order_targets:
+        summary.append(("Pedidos em andamento", str(active_orders), "Recebidos ou em preparo",
+                        f"Abrir {order_targets[0].lower()}", order_targets[0], False))
     if "Caixa" in available_pages:
         cash = session.scalar(select(CashSession).where(CashSession.is_open.is_(True)))
         summary.append(("Caixa", currency(cash_balance(session, cash)) if cash else "Fechado",
-                        "Saldo atual do turno" if cash else "Nenhum turno aberto"))
+                        "Saldo atual do turno" if cash else "Nenhum turno aberto",
+                        "Ver caixa" if cash else "Abrir caixa", "Caixa", cash is None))
     stock_recommendations = []
-    critical = 0
     if "Estoque" in available_pages:
         stock_rows = session.execute(select(Stock.quantity, Stock.minimum_quantity)).all()
         critical = sum(stock_level(quantity, minimum) in ("Zerado", "Crítico")
                        for quantity, minimum in stock_rows)
-        summary.append(("Estoque crítico", str(critical), "Itens zerados ou até 20% do mínimo"))
+        summary.append(("Estoque crítico", str(critical), "Itens zerados ou até 20% do mínimo",
+                        "Ver estoque", "Estoque", critical > 0))
         stock_recommendations = [item for item in purchase_recommendations(session)
                                  if item["needs_action"]]
     if summary:
         st.subheader("Resumo rápido")
         with st.container(key="home_summary_metrics"):
             summary_columns = st.columns(len(summary))
-            for column, (label, value, help_text) in zip(summary_columns, summary):
+            for column, (label, value, help_text, button_label, destination, alert) in zip(summary_columns, summary):
                 with column:
-                    st.metric(label, value, help=help_text)
+                    with st.container(key=f"kpi_{'alert' if alert else 'ok'}_{destination.replace(' ', '_')}"):
+                        st.metric(label, value, help=help_text)
+                        st.button(button_label, key=f"home_kpi_{destination}", width="stretch",
+                                  on_click=on_navigate, args=(destination,))
 
-    attention_items = []
-    if critical and "Estoque" in available_pages:
-        attention_items.append((f"📦 {critical} item(ns) de estoque exigem atenção", "Ver estoque", "Estoque"))
-    if not session.scalar(select(CashSession.id).where(CashSession.is_open.is_(True)).limit(1)) and "Caixa" in available_pages:
-        attention_items.append(("💰 Caixa fechado", "Abrir caixa", "Caixa"))
-    if active_orders:
-        target = "Cozinha" if "Cozinha" in available_pages else "Pedidos"
-        if target in available_pages:
-            attention_items.append((f"👨‍🍳 {active_orders} pedido(s) aguardam andamento", "Abrir " + target.lower(), target))
-    if attention_items:
-        st.subheader("Atenção agora")
-        with st.container(key="home_attention"):
-            for index, (text, button_label, destination) in enumerate(attention_items):
-                text_column, button_column = st.columns([3, 1], vertical_alignment="center")
-                text_column.markdown(f'<div class="attention-row">{escape(text)}</div>', unsafe_allow_html=True)
-                button_column.button(button_label, key=f"home_attention_{index}_{destination}", width="stretch",
-                                     on_click=on_navigate, args=(destination,))
     if stock_recommendations and "Estoque" in available_pages:
         recommendation = stock_recommendations[0]
         product = recommendation["product"]
-        st.info(
-            f"Ação recomendada: comprar {recommendation['suggested_quantity']:.0f} "
-            f"{product.unit} de {product.name}. Abra Estoque para ver detalhes."
+        text_column, button_column = st.columns([3, 1], vertical_alignment="center")
+        text_column.markdown(
+            f'<div class="attention-row">Sugestão de compra: {recommendation["suggested_quantity"]:.0f} '
+            f'{escape(product.unit)} de {escape(product.name)}</div>',
+            unsafe_allow_html=True,
         )
-        st.button(
-            "Ver recomendações de estoque",
-            key="home.stock_recommendations",
-            on_click=on_navigate,
-            args=("Estoque",),
-        )
+        button_column.button("Ver recomendações", key="home.stock_recommendations", width="stretch",
+                             on_click=on_navigate, args=("Estoque",))
 
 def render(session: Session) -> None:
     section_heading("Visão geral", "Indicadores gerenciais do negócio")
@@ -209,51 +186,18 @@ def render(session: Session) -> None:
     due_soon = session.scalar(select(func.count(Payable.id)).where(
         Payable.status.in_(("Aberto", "Vencido")),
         Payable.due_date <= today + timedelta(days=7))) or 0
+    # Só o que os cartões acima NÃO mostram: caixa, faturamento e estoque crítico já têm seu próprio indicador.
     st.subheader("Atenção hoje")
     attention_items = []
-    if critical:
-        attention_items.append(("🚨", f"{critical} produto(s) em nível crítico. Consulte Ações recomendadas no Estoque."))
     if attention:
         attention_items.append(("⚠", f"{attention} produto(s) em atenção no estoque."))
     if slow_orders:
         attention_items.append(("⏱", f"{len(slow_orders)} pedido(s) ultrapassaram 150% do tempo médio de produção."))
-    attention_items.append(("✅" if cash else "⚠", "Caixa aberto." if cash else "Caixa fechado. Abra o caixa antes de receber pagamentos."))
-    if revenue_trend:
-        attention_items.append(("📈" if revenue >= average_day else "📉", f"Faturamento {revenue_trend.replace('↑ ', '').replace('↓ ', '')}."))
     if due_soon:
         attention_items.append(("🧾", f"{due_soon} conta(s) vencida(s) ou com vencimento nos próximos 7 dias."))
     if month_metrics["revenue"] and month_metrics["ratio"] > .35:
         attention_items.append(("⚠", f"CMV mensal em {month_metrics['ratio']:.0%}, acima da referência de 35%. Revise custos e perdas."))
+    if not attention_items:
+        attention_items.append(("✅", "Nenhum alerta adicional no momento."))
     for icon, message in attention_items:
         st.markdown(f"{icon} {message}")
-
-
-def module_indicators(session: Session, module_name: str) -> list[str]:
-    if module_name == "Pedidos":
-        active = session.scalar(select(func.count(Order.id)).where(Order.status.in_(("Recebido", "Em preparo")))) or 0
-        waiting = session.scalar(select(func.count(Order.id)).where(Order.status == "Recebido")) or 0
-        return [f"{active} ativos", f"{waiting} aguardando preparo"]
-    if module_name == "Cozinha":
-        preparing = session.scalar(select(func.count(Order.id)).where(Order.status == "Em preparo")) or 0
-        ready = session.scalar(select(func.count(Order.id)).where(Order.status == "Pronto")) or 0
-        return [f"{preparing} em preparo", f"{ready} prontos"]
-    if module_name == "Estoque":
-        product_count = session.scalar(select(func.count(Product.id)).where(Product.active.is_(True))) or 0
-        rows = session.execute(select(Stock.quantity, Stock.minimum_quantity)).all()
-        levels = [stock_level(quantity, minimum) for quantity, minimum in rows]
-        critical = sum(level in ("Zerado", "Crítico") for level in levels)
-        attention = sum(level == "Atenção" for level in levels)
-        return [f"{product_count} produtos", f"{critical} críticos", f"{attention} atenção"]
-    if module_name == "Caixa":
-        cash = session.scalar(select(CashSession).where(CashSession.is_open.is_(True)))
-        return ["Aberto" if cash else "Fechado", currency(cash_balance(session, cash)) if cash else "Sem turno"]
-    if module_name == "Financeiro":
-        pending = session.scalar(select(func.count(Payable.id)).where(Payable.status.in_(("Aberto", "Vencido")))) or 0
-        return [f"{pending} contas pendentes"]
-    if module_name == "Relatórios":
-        return ["Vendas", "Produtos", "DRE", "Fluxo"]
-    if module_name == "Central de Inteligência":
-        return ["Insights", "Estoque", "Vendas", "Operação"]
-    if module_name == "Configurações":
-        return ["Ambiente", "Auditoria"]
-    return []

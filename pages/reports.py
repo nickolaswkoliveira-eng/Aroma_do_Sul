@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 from io import BytesIO
+from itertools import accumulate
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 import pandas as pd
@@ -7,28 +8,32 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from components.layout import metric_card, module_card, section_heading
+from components.layout import metric_card, section_heading
 from components.charts import apply_chart_theme, format_sales_series
 from models.entities import (
-    CashMovement, CashSession, Comanda, ComandaOrder, Order, OrderItem, Payable,
+    CashMovement, CashSession, Category, Comanda, ComandaOrder, Order, OrderItem, Payable,
     Product, Receivable, Stock, StockMovement,
 )
-from services.domain import cmv_for_period, product_unit_costs
+from services.domain import cmv_for_period, product_unit_costs, stock_level
 from utils.clock import local_today
 from utils.formatting import currency, date_only, date_time
 from utils.palette import CHART_COLORS, CHART_SCALE
-from utils.session_state import persistent_date_input, persistent_selectbox
+from utils.session_state import persistent_date_input, persistent_segmented_control
 
-REPORTS = ["Vendas", "Estoque", "Financeiro", "DRE", "Produtos", "Horários", "Caixa"]
-REPORT_CARDS = {
-    "Vendas": ("📊", "Faturamento, ticket médio e pedidos por período."),
-    "Estoque": ("📦", "Posição, consumo médio e cobertura de estoque."),
-    "Financeiro": ("💰", "Contas a pagar, recebíveis e vencimentos."),
-    "DRE": ("📈", "Resultado operacional e análise vertical."),
-    "Produtos": ("🍔", "Ranking, margem e participação de vendas."),
-    "Horários": ("🕒", "Distribuição de pedidos por dia e hora."),
+REPORTS = ["Vendas", "Produtos", "Horários", "Caixa", "Estoque", "Financeiro", "DRE"]
+REPORT_INFO = {
+    "Vendas": ("📊", "Faturamento, ticket médio, formas de pagamento e comandas fechadas."),
+    "Produtos": ("☕", "Ranking, margem, classificação ABC e participação nas vendas."),
+    "Horários": ("🕒", "Mapa de calor de pedidos por dia da semana e hora."),
     "Caixa": ("🧾", "Turnos, entradas e saídas registrados."),
+    "Estoque": ("📦", "Posição, consumo médio, cobertura e sugestão de compra."),
+    "Financeiro": ("💰", "Contas a pagar, recebíveis e vencimentos."),
+    "DRE": ("📈", "Resultado do período com comparação ao período anterior."),
 }
+PERIODS = ["Dia", "Semana", "Mês", "Ano", "Personalizado"]
+STATUS_BADGE = {"Zerado": "⛔ Zerado", "Crítico": "🔴 Crítico", "Atenção": "🟡 Atenção", "Adequado": "🟢 Adequado"}
+STATUS_ORDER = {"Zerado": 0, "Crítico": 1, "Atenção": 2, "Adequado": 3}
+FIXED_EXPENSES = {"Aluguel", "Água", "Energia", "Internet", "Salários", "Contabilidade"}
 
 
 def _sales(session: Session, start: date, end: date):
@@ -206,178 +211,195 @@ def _daily_sales_pdf(frame: pd.DataFrame, summary: dict, target_day: date, end_d
     return bytes(pdf.output())
 
 
+# --------------------------------------------------------------------------- utilidades compartilhadas
+
+def _trend(current: float, previous: float) -> str:
+    if not previous:
+        return ""
+    change = (current - previous) / abs(previous)
+    return f"{'↑' if change >= 0 else '↓'} {abs(change):.0%} vs período anterior"
+
+
+def _previous_period(start: date, end: date) -> tuple[date, date]:
+    length = (end - start).days + 1
+    previous_end = start - timedelta(days=1)
+    return previous_end - timedelta(days=length - 1), previous_end
+
+
+def _kpis(cards: list[tuple[str, str, str, str]]) -> None:
+    for column, (label, value, note, trend) in zip(st.columns(len(cards)), cards):
+        with column:
+            metric_card(label, value, note, trend)
+
+
+def _with_currency(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    shown = frame.copy()
+    for column in columns:
+        shown[column] = shown[column].map(lambda value: currency(float(value)))
+    return shown
+
+
+def _frame_excel(frame: pd.DataFrame, sheet: str) -> bytes:
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        frame.to_excel(writer, index=False, sheet_name=sheet[:31])
+    return output.getvalue()
+
+
+def _export_buttons(frame: pd.DataFrame, name: str, key: str) -> None:
+    """CSV (abre direto no Excel brasileiro) e XLSX com os valores numéricos, para qualquer tabela."""
+    if frame.empty:
+        return
+    csv_data = frame.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+    csv_column, excel_column, _ = st.columns([1, 1, 3])
+    csv_column.download_button("Baixar CSV", csv_data, file_name=f"{name}.csv", mime="text/csv",
+                               key=f"{key}.csv", width="stretch")
+    excel_column.download_button(
+        "Baixar Excel", _frame_excel(frame, name), file_name=f"{name}.xlsx", key=f"{key}.xlsx", width="stretch",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+def _money_hover(figure: go.Figure) -> go.Figure:
+    return figure.update_traces(hovertemplate="%{x}<br><b>R$ %{y:,.2f}</b><extra></extra>")
+
+
+def _period() -> tuple[date, date]:
+    preset = persistent_segmented_control("Período", PERIODS, key="reports.period", default="Mês")
+    today = local_today()
+    if preset == "Dia":
+        start, end = today, today
+    elif preset == "Semana":
+        start, end = today - timedelta(days=today.weekday()), today
+    elif preset == "Mês":
+        start, end = today.replace(day=1), today
+    elif preset == "Ano":
+        start, end = today.replace(month=1, day=1), today
+    else:
+        value = persistent_date_input("Intervalo", key="reports.custom_period",
+                                      default=(today - timedelta(days=30), today), format="DD/MM/YYYY")
+        start, end = value if isinstance(value, tuple) and len(value) == 2 else (today - timedelta(days=30), today)
+    st.caption(f"Exibindo {_period_label(start, end)}")
+    return start, end
+
+
+# --------------------------------------------------------------------------- tela principal
+
 def render(session: Session) -> None:
     section_heading("Relatórios", "Consulta de dados operacionais e financeiros")
-    available = list(REPORTS)
-    if st.session_state.get("current_role") == "CAIXA":
-        available = ["Vendas"]
+    basic = st.session_state.get("current_role") == "CAIXA"
+    available = ["Vendas"] if basic else list(REPORTS)
     if st.session_state.get("reports_hide_dre"):
         available = [item for item in available if item != "DRE"]
     selected = st.session_state.get("report_section", "Vendas")
     if selected not in available:
         selected = available[0]
-        st.session_state.report_section = selected
-    cols = st.columns(4)
-    for index, report in enumerate(available):
-        icon, description = REPORT_CARDS[report]
-        with cols[index % 4]:
-            key = f"report_{report.lower().replace(' ', '_')}"
-            if module_card(icon, report, description, key, selected=selected == report,
-                           button_label="Abrir relatório →", button_key=f"report_{report}"):
-                st.session_state.report_section = report
-                st.rerun()
-    selected = st.session_state.get("report_section", "Vendas")
-    st.divider()
+    choice = st.segmented_control(
+        "Relatório", available, default=selected, key="reports.picker", label_visibility="collapsed",
+        format_func=lambda name: f"{REPORT_INFO[name][0]}  {name}",
+    )
+    selected = choice or selected
+    st.session_state.report_section = selected
+    st.caption(REPORT_INFO[selected][1])
     if selected == "Vendas":
-        _sales_report(session, basic=st.session_state.get("current_role") == "CAIXA")
+        _sales_report(session, basic=basic)
     elif selected == "Produtos":
         _product_report(session)
-    elif selected == "Estoque":
-        _stock_report(session)
-    elif selected == "DRE":
-        _dre_report(session)
     elif selected == "Horários":
         _peak_report(session)
-    elif selected == "Financeiro":
-        _finance_report(session)
     elif selected == "Caixa":
         _cash_report(session)
+    elif selected == "Estoque":
+        _stock_report(session)
+    elif selected == "Financeiro":
+        _finance_report(session)
+    elif selected == "DRE":
+        _dre_report(session)
 
 
-def _period() -> tuple[date, date]:
-    preset = persistent_selectbox("Período", ["Dia", "Semana", "Mês", "Ano", "Personalizado"],
-                                  key="reports.period", default="Mês")
-    today = local_today()
-    if preset == "Dia":
-        return today, today
-    if preset == "Semana":
-        return today - timedelta(days=today.weekday()), today
-    if preset == "Mês":
-        return today.replace(day=1), today
-    if preset == "Ano":
-        return today.replace(month=1, day=1), today
-    value = persistent_date_input("Intervalo", key="reports.custom_period",
-                                  default=(today - timedelta(days=30), today), format="DD/MM/YYYY")
-    return value if isinstance(value, tuple) and len(value) == 2 else (today - timedelta(days=30), today)
-
+# --------------------------------------------------------------------------- vendas
 
 def _sales_report(session: Session, basic: bool = False) -> None:
     start, end = _period()
-    orders = _sales(session, start, end)
-    costs = cmv_for_period(session, start, end)["cost"]
-    revenue = sum(order.total for order in orders)
-    average = revenue / len(orders) if orders else 0
-    cols = st.columns(3 if basic else 4)
-    with cols[0]: metric_card("Faturamento", currency(revenue), f"{start:%d/%m} a {end:%d/%m/%Y}")
-    if not basic:
-        with cols[1]: metric_card("Lucro bruto estimado", currency(revenue - costs), "Receita menos custo da ficha técnica quando disponível")
-    with cols[1 if basic else 2]: metric_card("Ticket médio", currency(average), "Por pedido registrado")
-    with cols[2 if basic else 3]: metric_card("Pedidos", str(len(orders)), "No período")
     period = st.session_state.get("reports.period", "Mês")
+    orders = _sales(session, start, end)
+    previous_start, previous_end = _previous_period(start, end)
+    previous_orders = _sales(session, previous_start, previous_end)
+    revenue = float(sum(order.total for order in orders))
+    previous_revenue = float(sum(order.total for order in previous_orders))
+    average = revenue / len(orders) if orders else 0.0
+    previous_average = previous_revenue / len(previous_orders) if previous_orders else 0.0
+    daily_frame, summary = _daily_sales_dataframe(session, start, None if start == end else end)
+    discount = summary.get("discount", 0.0)
+
+    cards = [
+        ("Faturamento", currency(revenue), "Soma dos pedidos do período", _trend(revenue, previous_revenue)),
+        ("Descontos", currency(discount), "Concedidos nas comandas fechadas", ""),
+        ("Ticket médio", currency(average), "Por pedido registrado", _trend(average, previous_average)),
+        ("Pedidos", str(len(orders)), "No período", _trend(len(orders), len(previous_orders))),
+    ]
+    if not basic:
+        costs = float(cmv_for_period(session, start, end)["cost"])
+        cards.insert(1, ("Lucro bruto estimado", currency(revenue - discount - costs),
+                         "Receita − descontos − custo da ficha técnica", ""))
+    _kpis(cards)
+
+    view = persistent_segmented_control(
+        "Visualização", ["Evolução", "Acumulado", "Por pagamento"], key="reports.sales_view", default="Evolução")
     labels, values = format_sales_series(orders, period, start, end)
-    frame = pd.DataFrame({"Período": labels, "Faturamento": values})
-    if not frame.empty:
-        chart = px.line(frame, x="Período", y="Faturamento", markers=True, color_discrete_sequence=CHART_COLORS)
+    if view == "Por pagamento":
+        by_method = summary.get("by_method", {})
+        if by_method:
+            method_frame = pd.DataFrame([{"Forma": method, "Valor": value} for method, value in sorted(by_method.items())])
+            chart = px.bar(method_frame, x="Forma", y="Valor", text=method_frame["Valor"].map(currency),
+                           color="Forma", color_discrete_sequence=CHART_SCALE)
+            chart.update_layout(height=340, showlegend=False)
+            chart.update_traces(textposition="outside")
+            apply_chart_theme(chart)
+            st.plotly_chart(_money_hover(chart), width="stretch", config={"displayModeBar": False})
+        else:
+            st.info("Sem recebimentos registrados no período.")
+    elif labels:
+        series = list(accumulate(values)) if view == "Acumulado" else values
+        frame = pd.DataFrame({"Período": labels, "Faturamento": series})
+        chart = px.area(frame, x="Período", y="Faturamento", markers=True, color_discrete_sequence=CHART_COLORS) \
+            if view == "Acumulado" else \
+            px.line(frame, x="Período", y="Faturamento", markers=True, color_discrete_sequence=CHART_COLORS)
         if len(labels) == 1:
-            chart.update_traces(text=[currency(values[0])], texttemplate="%{text}", textposition="top center")
+            chart.update_traces(text=[currency(series[0])], texttemplate="%{text}", textposition="top center")
         chart.update_layout(height=360, xaxis={"type": "category", "categoryorder": "array", "categoryarray": labels})
         apply_chart_theme(chart, single_point=len(labels) == 1)
-        st.plotly_chart(chart, width="stretch")
+        st.plotly_chart(_money_hover(chart), width="stretch")
     else:
         st.info("Sem vendas no período selecionado.")
 
-    st.subheader("Consulta diária de vendas")
-    consult_mode = st.radio(
-        "Tipo de consulta",
-        ["Um dia", "Período"],
-        horizontal=True,
-        key="reports.daily_sales_mode",
-    )
-    target_day = persistent_date_input(
-        "Selecione a data" if consult_mode == "Um dia" else "Data inicial",
-        key="reports.daily_sales_date",
-        default=local_today(),
-        format="DD/MM/YYYY",
-    )
-    end_day = None
-    if consult_mode == "Período":
-        end_day = persistent_date_input(
-            "Data final",
-            key="reports.daily_sales_end_date",
-            default=local_today(),
-            format="DD/MM/YYYY",
-        )
-        if end_day < target_day:
-            st.error("A data final não pode ser anterior à data inicial.")
-            return
-    period_text = _period_label(target_day, end_day)
-    file_suffix = f"{target_day:%Y-%m-%d}" if end_day is None else f"{target_day:%Y-%m-%d}_a_{end_day:%Y-%m-%d}"
-    daily_frame, summary = _daily_sales_dataframe(session, target_day, end_day)
-    daily_metrics = st.columns(4)
-    with daily_metrics[0]:
-        metric_card("Total vendido", currency(summary["total"]), period_text)
-    with daily_metrics[1]:
-        metric_card("Comandas fechadas", str(summary["count"]), "Recebimentos no caixa")
-    with daily_metrics[2]:
-        metric_card("Ticket médio", currency(summary["ticket"]), "Total dividido por comandas")
-    with daily_metrics[3]:
-        metric_card("Descontos", currency(summary.get("discount", 0.0)), "Concedidos no período")
+    st.subheader("Comandas fechadas")
     if daily_frame.empty:
-        st.info("Sem vendas registradas para o período selecionado.")
+        st.info("Nenhuma comanda fechada no período.")
     else:
-        by_method = summary.get("by_method", {})
-        method_frame = pd.DataFrame(
-            [{"Forma": method, "Valor": value} for method, value in sorted(by_method.items())]
+        methods = sorted(daily_frame["Forma de pagamento"].unique())
+        chosen = st.multiselect("Forma de pagamento", methods, default=methods)
+        filtered = daily_frame[daily_frame["Forma de pagamento"].isin(chosen)]
+        shown = _with_currency(filtered, ["Valor", "Desconto"])
+        shown["Desconto"] = shown["Desconto"].where(filtered["Desconto"] > 0, "-")
+        st.dataframe(shown, width="stretch", hide_index=True)
+        st.caption(f"{len(filtered)} comanda(s) · {currency(float(filtered['Valor'].sum()))} recebidos")
+        suffix = f"{start:%Y-%m-%d}" if start == end else f"{start:%Y-%m-%d}_a_{end:%Y-%m-%d}"
+        excel_column, pdf_column, _ = st.columns([1, 1, 3])
+        excel_column.download_button(
+            "Exportar Excel", data=_daily_sales_excel(daily_frame, summary, start, None if start == end else end),
+            file_name=f"vendas_{suffix}.xlsx", key="reports.daily_sales_export_excel", width="stretch",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-        method_chart = px.bar(
-            method_frame,
-            x="Forma",
-            y="Valor",
-            text=method_frame["Valor"].apply(currency),
-            color="Forma",
-            color_discrete_sequence=CHART_SCALE,
-        )
-        method_chart.update_layout(height=320, showlegend=False)
-        method_chart.update_traces(textposition="outside")
-        apply_chart_theme(method_chart)
-        st.plotly_chart(method_chart, width="stretch", config={"displayModeBar": False})
-        st.dataframe(
-            [
-                {
-                    "Hora": row["Hora"],
-                    "Comanda": row["Comanda"],
-                    "Mesa": row["Mesa"],
-                    "Pedidos": row["Pedidos"],
-                    "Forma de pagamento": row["Forma de pagamento"],
-                    "Valor": currency(float(row["Valor"])),
-                    "Desconto": currency(float(row["Desconto"])) if row["Desconto"] else "-",
-                }
-                for _, row in daily_frame.iterrows()
-            ],
-            width="stretch",
-            hide_index=True,
-        )
-        export_columns = st.columns(2)
-        with export_columns[0]:
-            st.download_button(
-                "Exportar Excel",
-                data=_daily_sales_excel(daily_frame, summary, target_day, end_day),
-                file_name=f"vendas_{file_suffix}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                key="reports.daily_sales_export_excel",
+        try:
+            pdf_column.download_button(
+                "Exportar PDF", data=_daily_sales_pdf(daily_frame, summary, start, None if start == end else end),
+                file_name=f"vendas_{suffix}.pdf", mime="application/pdf",
+                key="reports.daily_sales_export_pdf", width="stretch",
             )
-        with export_columns[1]:
-            try:
-                pdf_data = _daily_sales_pdf(daily_frame, summary, target_day, end_day)
-                st.download_button(
-                    "Exportar PDF",
-                    data=pdf_data,
-                    file_name=f"vendas_{file_suffix}.pdf",
-                    mime="application/pdf",
-                    key="reports.daily_sales_export_pdf",
-                )
-            except RuntimeError as error:
-                st.warning(str(error))
+        except RuntimeError as error:
+            st.warning(str(error))
+
     production = [(order.ready_at - order.started_at).total_seconds() / 60 for order in orders
                   if order.started_at and order.ready_at]
     delivery = [(order.delivered_at - order.ready_at).total_seconds() / 60 for order in orders
@@ -391,112 +413,151 @@ def _sales_report(session: Session, basic: bool = False) -> None:
         with timing[2]: metric_card("Tempo total", f"{sum(total_time) / len(total_time):.0f} min" if total_time else "Sem dados", "Pedido até finalizado")
 
 
+# --------------------------------------------------------------------------- produtos
+
 def _product_report(session: Session) -> None:
     start, end = _period()
-    rows = session.execute(select(Product.id, Product.name, func.sum(OrderItem.quantity).label("units"),
-                                 func.sum(OrderItem.quantity * OrderItem.unit_price).label("revenue"))
-                           .join(OrderItem, OrderItem.product_id == Product.id).join(Order, Order.id == OrderItem.order_id)
-                           .where(func.date(Order.created_at) >= start, func.date(Order.created_at) <= end,
-                                  Order.status != "Cancelado")
-                           .group_by(Product.id).order_by(func.sum(OrderItem.quantity).desc())).all()
+    rows = session.execute(
+        select(Product.id, Product.name, Category.name.label("category"),
+               func.sum(OrderItem.quantity).label("units"),
+               func.sum(OrderItem.quantity * OrderItem.unit_price).label("revenue"))
+        .select_from(Product)
+        .join(OrderItem, OrderItem.product_id == Product.id)
+        .join(Order, Order.id == OrderItem.order_id)
+        .outerjoin(Category, Category.id == Product.category_id)
+        .where(func.date(Order.created_at) >= start, func.date(Order.created_at) <= end, Order.status != "Cancelado")
+        .group_by(Product.id, Product.name, Category.name)
+    ).all()
     if not rows:
         st.info("Sem itens vendidos no período.")
         return
     unit_costs = product_unit_costs(session, {row.id for row in rows})
-    frame = pd.DataFrame([{"Produto": row.name, "Unidades": row.units, "Faturamento": row.revenue,
-                           "Margem": (row.revenue - row.units * unit_costs.get(row.id, 0)) / row.revenue if row.revenue else 0}
-                          for row in rows])
-    frame["Pareto %"] = frame["Faturamento"].cumsum() / frame["Faturamento"].sum() * 100
+    records = []
+    for row in rows:
+        units, revenue = float(row.units or 0), float(row.revenue or 0)
+        profit = revenue - units * float(unit_costs.get(row.id, 0))
+        records.append({"Produto": row.name, "Categoria": row.category or "Sem categoria", "Unidades": units,
+                        "Faturamento": revenue, "Lucro": profit,
+                        "Margem": profit / revenue * 100 if revenue else 0.0})
+    frame = pd.DataFrame(records)
+
+    filter_column, sort_column = st.columns([2, 3])
+    with filter_column:
+        categories = sorted(frame["Categoria"].unique())
+        chosen = st.multiselect("Categorias", categories, default=categories)
+    with sort_column:
+        sort_by = persistent_segmented_control(
+            "Ordenar por", ["Unidades", "Faturamento", "Lucro", "Margem"], key="reports.products_sort",
+            default="Faturamento")
+    frame = frame[frame["Categoria"].isin(chosen)]
+    if frame.empty:
+        st.info("Selecione ao menos uma categoria.")
+        return
+
+    total_revenue = float(frame["Faturamento"].sum()) or 1.0
+    ranked = frame.sort_values("Faturamento", ascending=False)
+    cumulative_before = ranked["Faturamento"].cumsum() / total_revenue * 100 - ranked["Faturamento"] / total_revenue * 100
+    frame["Classe"] = cumulative_before.reindex(frame.index).map(lambda share: "A" if share < 80 else "B" if share < 95 else "C")
+    frame["Participação"] = frame["Faturamento"] / total_revenue * 100
+    frame = frame.sort_values(sort_by, ascending=False).reset_index(drop=True)
+    class_a = int((frame["Classe"] == "A").sum())
+    top_units = frame.sort_values("Unidades", ascending=False).iloc[0]
+    _kpis([
+        ("Itens vendidos", f"{frame['Unidades'].sum():.0f}", f"{len(frame)} produtos diferentes", ""),
+        ("Faturamento", currency(float(frame["Faturamento"].sum())), "Pedidos não cancelados", ""),
+        ("Mais vendido", str(top_units["Produto"]), f"{top_units['Unidades']:.0f} unidades", ""),
+        ("Classe A", f"{class_a} produto(s)", "Respondem por ~80% do faturamento", ""),
+    ])
+
+    top_n = st.slider("Itens no gráfico", 5, 20, 10, key="reports.products_top")
     first, second = st.columns(2)
     with first:
-        st.subheader("Ranking de vendas")
-        fig = px.bar(frame.head(12), x="Unidades", y="Produto", orientation="h", color="Unidades", color_continuous_scale=CHART_SCALE)
-        fig.update_layout(height=420, yaxis={"categoryorder": "total ascending"}, margin=dict(l=0, r=0, t=10, b=0))
-        apply_chart_theme(fig)
-        st.plotly_chart(fig, width="stretch")
+        st.subheader(f"Ranking por {sort_by.lower()}")
+        chart = px.bar(frame.head(top_n), x=sort_by, y="Produto", orientation="h", color=sort_by,
+                       color_continuous_scale=CHART_SCALE, hover_data={"Categoria": True, "Classe": True})
+        chart.update_layout(height=420, yaxis={"categoryorder": "total ascending"}, margin=dict(l=0, r=0, t=10, b=0),
+                            coloraxis_showscale=False)
+        apply_chart_theme(chart)
+        st.plotly_chart(chart, width="stretch")
     with second:
-        st.subheader("Pareto de faturamento")
-        fig = px.line(frame, x="Produto", y="Pareto %", markers=True, color_discrete_sequence=CHART_COLORS)
-        fig.update_layout(height=420, yaxis_title="Acumulado (%)", margin=dict(l=0, r=0, t=10, b=0))
-        apply_chart_theme(fig)
-        st.plotly_chart(fig, width="stretch")
+        st.subheader("Curva ABC de faturamento")
+        pareto = ranked.assign(Acumulado=ranked["Faturamento"].cumsum() / total_revenue * 100).head(max(top_n, 12))
+        chart = px.line(pareto, x="Produto", y="Acumulado", markers=True, color_discrete_sequence=CHART_COLORS)
+        chart.add_hline(y=80, line_dash="dash", line_color="#7A5A3E", annotation_text="80%")
+        chart.update_layout(height=420, yaxis_title="Acumulado (%)", margin=dict(l=0, r=0, t=10, b=0))
+        chart.update_traces(hovertemplate="%{x}<br><b>%{y:.1f}%</b> acumulado<extra></extra>")
+        apply_chart_theme(chart)
+        st.plotly_chart(chart, width="stretch")
+
     best = frame.sort_values("Margem", ascending=False).iloc[0]
     worst = frame.sort_values("Margem").iloc[0]
-    st.caption(f"Maior margem: {best['Produto']} ({best['Margem']:.1%}) · Menor margem: {worst['Produto']} ({worst['Margem']:.1%})")
-    st.dataframe(frame, width="stretch", hide_index=True)
+    st.caption(f"Maior margem: {best['Produto']} ({best['Margem']:.1f}%) · Menor margem: {worst['Produto']} ({worst['Margem']:.1f}%)")
+    st.dataframe(
+        _with_currency(frame, ["Faturamento", "Lucro"]), width="stretch", hide_index=True,
+        column_config={
+            "Unidades": st.column_config.NumberColumn(format="%d"),
+            "Margem": st.column_config.NumberColumn(format="%.1f%%"),
+            "Participação": st.column_config.ProgressColumn(format="%.1f%%", min_value=0, max_value=100),
+        },
+    )
+    _export_buttons(frame, f"produtos_{start:%Y%m%d}_{end:%Y%m%d}", "reports.products_export")
 
 
-def _stock_report(session: Session) -> None:
-    rows = session.execute(select(Product, Stock).join(Stock, Stock.product_id == Product.id)).all()
-    output = []
-    for product, stock in rows:
-        consumed = session.scalar(select(func.coalesce(func.sum(StockMovement.quantity), 0)).where(
-            StockMovement.product_id == product.id, StockMovement.movement_type.in_(("Saída", "Perda")),
-            func.date(StockMovement.created_at) >= local_today() - timedelta(days=30))) or 0
-        avg = float(consumed) / 30
-        output.append({"Produto": product.name, "Saldo": stock.quantity, "Mínimo": stock.minimum_quantity,
-                       "Consumo/dia": round(avg, 2), "Dias de cobertura": round(stock.quantity / avg, 1) if avg else None,
-                       "Comprar": max(0, round(stock.minimum_quantity * 2 - stock.quantity, 2))})
-    if output:
-        frame = pd.DataFrame(output)
-        chart_data = frame.dropna(subset=["Dias de cobertura"]).copy()
-        if not chart_data.empty:
-            st.subheader("Cobertura de estoque (dias)")
-            chart_data = chart_data.sort_values("Dias de cobertura", ascending=True).head(12)
-            fig = px.bar(
-                chart_data,
-                x="Dias de cobertura",
-                y="Produto",
-                orientation="h",
-                color="Dias de cobertura",
-                color_continuous_scale=CHART_SCALE,
-            )
-            fig.update_layout(
-                height=420,
-                margin=dict(l=0, r=0, t=10, b=0),
-                yaxis={"categoryorder": "array", "categoryarray": chart_data["Produto"].tolist()},
-                coloraxis_colorbar_title="Dias",
-            )
-            fig.add_vline(
-                x=7,
-                line_dash="dash",
-                line_color="#7A5A3E",
-                annotation_text="Meta 7 dias",
-                annotation_position="top right",
-            )
-            apply_chart_theme(fig)
-            st.plotly_chart(fig, width="stretch")
-        st.dataframe(output, width="stretch", hide_index=True)
+# --------------------------------------------------------------------------- horários
+
+def _peak_report(session: Session) -> None:
+    window_label = persistent_segmented_control(
+        "Janela de análise", ["7 dias", "15 dias", "30 dias", "90 dias"], key="reports.peak_window", default="30 dias")
+    window_days = int(window_label.split()[0])
+    end = local_today()
+    start = end - timedelta(days=window_days - 1)
+    orders = _sales(session, start, end)
+    st.caption(f"Pedidos de {start:%d/%m/%Y} a {end:%d/%m/%Y}")
+    if not orders:
+        st.info("Sem dados para identificar horários de pico.")
+        return
+    weekdays = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+    frame = pd.DataFrame([{"Dia": order.created_at.weekday(), "Hora": order.created_at.hour} for order in orders])
+    by_hour = frame.groupby("Hora").size().rename("Pedidos").reset_index()
+    by_day = frame.groupby("Dia").size()
+    busiest_hour = int(by_hour.loc[by_hour["Pedidos"].idxmax(), "Hora"])
+    quietest_hour = int(by_hour.loc[by_hour["Pedidos"].idxmin(), "Hora"])
+    _kpis([
+        ("Horário de pico", f"{busiest_hour:02d}h", f"{int(by_hour['Pedidos'].max())} pedidos na janela", ""),
+        ("Menor movimento", f"{quietest_hour:02d}h", "Entre horários com vendas", ""),
+        ("Dia mais forte", weekdays[int(by_day.idxmax())], f"{int(by_day.max())} pedidos", ""),
+        ("Média diária", f"{len(orders) / window_days:.1f}", "Pedidos por dia", ""),
+    ])
+    view = persistent_segmented_control("Visualização", ["Mapa de calor", "Por hora"], key="reports.peak_view",
+                                        default="Mapa de calor")
+    if view == "Mapa de calor":
+        hours = list(range(int(frame["Hora"].min()), int(frame["Hora"].max()) + 1))
+        pivot = (frame.groupby(["Dia", "Hora"]).size().unstack(fill_value=0)
+                 .reindex(index=range(7), columns=hours, fill_value=0))
+        chart = px.imshow(pivot.values, x=[f"{hour:02d}h" for hour in hours], y=weekdays, aspect="auto",
+                          color_continuous_scale=CHART_SCALE, text_auto=True, labels={"color": "Pedidos"})
+        chart.update_layout(height=380, margin=dict(l=0, r=0, t=10, b=0))
+        chart.update_traces(hovertemplate="%{y} às %{x}<br><b>%{z} pedido(s)</b><extra></extra>")
+        apply_chart_theme(chart)
+        st.plotly_chart(chart, width="stretch", config={"displayModeBar": False})
+    else:
+        by_hour["Faixa"] = by_hour["Hora"].map(lambda hour: f"{int(hour):02d}h")
+        by_hour["Tipo"] = "Demais horários"
+        by_hour.loc[by_hour["Hora"] == busiest_hour, "Tipo"] = "Pico de pedidos"
+        by_hour.loc[by_hour["Hora"] == quietest_hour, "Tipo"] = "Menor movimento"
+        chart = px.bar(
+            by_hour, x="Pedidos", y="Faixa", orientation="h", color="Tipo", text="Pedidos",
+            color_discrete_map={"Pico de pedidos": "#B08968", "Menor movimento": "#6D4C41", "Demais horários": "#3F6B52"},
+            category_orders={"Tipo": ["Pico de pedidos", "Menor movimento", "Demais horários"]},
+        )
+        chart.update_layout(height=380, margin=dict(l=0, r=0, t=8, b=0), legend_title_text="",
+                            yaxis={"categoryorder": "array", "categoryarray": by_hour["Faixa"].tolist()})
+        chart.update_traces(textposition="outside", cliponaxis=False)
+        apply_chart_theme(chart)
+        st.plotly_chart(chart, width="stretch", config={"displayModeBar": False})
 
 
-def _finance_report(session: Session) -> None:
-    start, end = _period()
-    payables = session.scalars(select(Payable).where(Payable.due_date >= start, Payable.due_date <= end)
-                               .order_by(Payable.due_date)).all()
-    receivables = session.scalars(select(Receivable).where(Receivable.due_date >= start, Receivable.due_date <= end)
-                                  .order_by(Receivable.due_date)).all()
-    pending = sum(item.amount for item in payables if item.status in ("Aberto", "Vencido"))
-    overdue = sum(item.amount for item in payables if item.status == "Vencido")
-    incoming = sum(item.amount for item in receivables if item.status == "Aberto")
-    cols = st.columns(3)
-    with cols[0]: metric_card("Contas em aberto", currency(pending), f"{len([item for item in payables if item.status in ('Aberto', 'Vencido')])} no período")
-    with cols[1]: metric_card("Vencidas", currency(overdue), "Requerem acompanhamento")
-    with cols[2]: metric_card("Recebíveis previstos", currency(incoming), f"{len([item for item in receivables if item.status == 'Aberto'])} no período")
-    fixed_categories = {"Aluguel", "Água", "Energia", "Internet", "Salários", "Contabilidade"}
-    fixed = [item for item in payables if item.category in fixed_categories]
-    variable = [item for item in payables if item.category not in fixed_categories]
-    fixed_column, variable_column = st.columns(2)
-    with fixed_column:
-        st.subheader("Despesas fixas")
-        st.dataframe([{"Vencimento": date_only(item.due_date), "Descrição": item.description,
-                       "Valor": currency(item.amount), "Status": item.status} for item in fixed],
-                     width="stretch", hide_index=True)
-    with variable_column:
-        st.subheader("Despesas variáveis")
-        st.dataframe([{"Vencimento": date_only(item.due_date), "Descrição": item.description,
-                       "Valor": currency(item.amount), "Status": item.status} for item in variable],
-                     width="stretch", hide_index=True)
-
+# --------------------------------------------------------------------------- caixa
 
 def _cash_report(session: Session) -> None:
     start, end = _period()
@@ -506,16 +567,40 @@ def _cash_report(session: Session) -> None:
     movements = session.scalars(select(CashMovement).where(
         func.date(CashMovement.created_at) >= start, func.date(CashMovement.created_at) <= end
     ).order_by(CashMovement.created_at.desc())).all()
-    entries = sum(item.amount for item in movements if item.movement_type == "Entrada")
-    exits = sum(item.amount for item in movements if item.movement_type != "Entrada")
-    cols = st.columns(3)
-    with cols[0]: metric_card("Turnos", str(len(sessions)), "No período selecionado")
-    with cols[1]: metric_card("Entradas", currency(entries), f"{sum(item.movement_type == 'Entrada' for item in movements)} lançamentos")
-    with cols[2]: metric_card("Saídas", currency(exits), f"{sum(item.movement_type != 'Entrada' for item in movements)} lançamentos")
+    entries = float(sum(item.amount for item in movements if item.movement_type == "Entrada"))
+    exits = float(sum(item.amount for item in movements if item.movement_type != "Entrada"))
+    _kpis([
+        ("Turnos", str(len(sessions)), "Abertos no período", ""),
+        ("Entradas", currency(entries), f"{sum(item.movement_type == 'Entrada' for item in movements)} lançamentos", ""),
+        ("Saídas", currency(exits), f"{sum(item.movement_type != 'Entrada' for item in movements)} lançamentos", ""),
+        ("Saldo do período", currency(entries - exits), "Entradas menos saídas", ""),
+    ])
+    if not movements:
+        st.info("Sem movimentações no período.")
+        return
+    frame = pd.DataFrame([{
+        "Data": item.created_at.date(), "Data e hora": item.created_at, "Tipo": "Entrada" if item.movement_type == "Entrada" else "Saída",
+        "Forma": item.method, "Valor": float(item.amount), "Descrição": item.description,
+    } for item in movements])
+    daily = frame.groupby(["Data", "Tipo"], as_index=False)["Valor"].sum()
+    chart = px.bar(daily, x="Data", y="Valor", color="Tipo", barmode="group",
+                   color_discrete_map={"Entrada": CHART_COLORS[0], "Saída": CHART_COLORS[2]})
+    chart.update_layout(height=320, legend_title_text="")
+    apply_chart_theme(chart)
+    st.plotly_chart(chart.update_traces(hovertemplate="%{x}<br><b>R$ %{y:,.2f}</b><extra></extra>"), width="stretch")
+
+    type_column, method_column = st.columns(2)
+    types = ["Entrada", "Saída"]
+    chosen_types = type_column.multiselect("Tipo", types, default=types)
+    methods = sorted(frame["Forma"].unique())
+    chosen_methods = method_column.multiselect("Forma", methods, default=methods)
+    filtered = frame[frame["Tipo"].isin(chosen_types) & frame["Forma"].isin(chosen_methods)]
     st.subheader("Movimentações de caixa")
-    st.dataframe([{"Data e hora": date_time(item.created_at), "Tipo": item.movement_type,
-                   "Forma": item.method, "Valor": currency(item.amount), "Descrição": item.description}
-                  for item in movements], width="stretch", hide_index=True)
+    shown = _with_currency(filtered.drop(columns=["Data"]), ["Valor"])
+    shown["Data e hora"] = filtered["Data e hora"].map(date_time)
+    st.dataframe(shown, width="stretch", hide_index=True)
+    st.caption(f"{len(filtered)} lançamento(s) · total {currency(float(filtered['Valor'].sum()))}")
+    _export_buttons(filtered.drop(columns=["Data"]), f"caixa_{start:%Y%m%d}_{end:%Y%m%d}", "reports.cash_export")
     if sessions:
         st.subheader("Turnos")
         st.dataframe([{"Operador": item.operator, "Abertura": date_time(item.opened_at),
@@ -524,105 +609,190 @@ def _cash_report(session: Session) -> None:
                       for item in sessions], width="stretch", hide_index=True)
 
 
+# --------------------------------------------------------------------------- estoque
+
+def _stock_report(session: Session) -> None:
+    since = local_today() - timedelta(days=30)
+    usage = {product_id: float(quantity or 0) for product_id, quantity in session.execute(
+        select(StockMovement.product_id, func.sum(StockMovement.quantity))
+        .where(StockMovement.movement_type.in_(("Saída", "Perda")), func.date(StockMovement.created_at) >= since)
+        .group_by(StockMovement.product_id)
+    ).all()}
+    rows = session.execute(select(Product, Stock).join(Stock, Stock.product_id == Product.id).order_by(Product.name)).all()
+    if not rows:
+        st.info("Nenhum item com estoque cadastrado.")
+        return
+    records = []
+    for product, stock in rows:
+        daily_use = usage.get(product.id, 0.0) / 30
+        quantity, minimum = float(stock.quantity), float(stock.minimum_quantity)
+        records.append({
+            "Produto": product.name, "Situação": stock_level(quantity, minimum), "Saldo": quantity, "Mínimo": minimum,
+            "Consumo/dia": round(daily_use, 2),
+            "Dias de cobertura": round(quantity / daily_use, 1) if daily_use else None,
+            "Comprar": max(0.0, round(minimum * 2 - quantity, 2)),
+            "Valor em estoque": quantity * float(product.cost_price or 0),
+        })
+    frame = pd.DataFrame(records)
+    counts = frame["Situação"].value_counts()
+    _kpis([
+        ("Itens", str(len(frame)), "Com saldo cadastrado", ""),
+        ("Zerados ou críticos", str(int(counts.get("Zerado", 0) + counts.get("Crítico", 0))), "Pedem reposição agora", ""),
+        ("Em atenção", str(int(counts.get("Atenção", 0))), "Abaixo de 50% do mínimo", ""),
+        ("Valor em estoque", currency(float(frame["Valor em estoque"].sum())), "Saldo × custo cadastrado", ""),
+    ])
+    status_column, search_column = st.columns([3, 2])
+    statuses = list(STATUS_ORDER)
+    chosen = status_column.multiselect("Situação", statuses, default=statuses)
+    search = search_column.text_input("Buscar item", placeholder="Nome do produto")
+    filtered = frame[frame["Situação"].isin(chosen)]
+    if search:
+        filtered = filtered[filtered["Produto"].str.contains(search, case=False, regex=False)]
+    filtered = filtered.assign(_ordem=filtered["Situação"].map(STATUS_ORDER)).sort_values(
+        ["_ordem", "Dias de cobertura"], na_position="last").drop(columns="_ordem")
+
+    chart_data = filtered.dropna(subset=["Dias de cobertura"]).head(12)
+    if not chart_data.empty:
+        st.subheader("Cobertura de estoque (dias)")
+        chart = px.bar(chart_data, x="Dias de cobertura", y="Produto", orientation="h", color="Dias de cobertura",
+                       color_continuous_scale=CHART_SCALE)
+        chart.update_layout(
+            height=420, margin=dict(l=0, r=0, t=10, b=0), coloraxis_colorbar_title="Dias",
+            yaxis={"categoryorder": "array", "categoryarray": chart_data["Produto"].tolist()[::-1]},
+        )
+        chart.add_vline(x=7, line_dash="dash", line_color="#7A5A3E", annotation_text="Meta 7 dias",
+                        annotation_position="top right")
+        apply_chart_theme(chart)
+        st.plotly_chart(chart, width="stretch")
+    shown = _with_currency(filtered, ["Valor em estoque"])
+    shown["Situação"] = filtered["Situação"].map(STATUS_BADGE)
+    st.dataframe(shown, width="stretch", hide_index=True)
+    _export_buttons(filtered, f"estoque_{local_today():%Y%m%d}", "reports.stock_export")
+
+
+# --------------------------------------------------------------------------- financeiro
+
+def _finance_report(session: Session) -> None:
+    start, end = _period()
+    payables = session.scalars(select(Payable).where(Payable.due_date >= start, Payable.due_date <= end)
+                               .order_by(Payable.due_date)).all()
+    receivables = session.scalars(select(Receivable).where(Receivable.due_date >= start, Receivable.due_date <= end)
+                                  .order_by(Receivable.due_date)).all()
+    open_payables = [item for item in payables if item.status in ("Aberto", "Vencido")]
+    open_receivables = [item for item in receivables if item.status == "Aberto"]
+    _kpis([
+        ("Contas em aberto", currency(float(sum(item.amount for item in open_payables))),
+         f"{len(open_payables)} no período", ""),
+        ("Vencidas", currency(float(sum(item.amount for item in payables if item.status == "Vencido"))),
+         "Requerem acompanhamento", ""),
+        ("Recebíveis previstos", currency(float(sum(item.amount for item in open_receivables))),
+         f"{len(open_receivables)} no período", ""),
+        ("Saldo previsto", currency(float(sum(item.amount for item in open_receivables)
+                                          - sum(item.amount for item in open_payables))), "A receber menos a pagar", ""),
+    ])
+    if not payables and not receivables:
+        st.info("Sem contas com vencimento no período.")
+        return
+    timeline = pd.DataFrame(
+        [{"Vencimento": item.due_date, "Tipo": "A pagar", "Valor": float(item.amount)} for item in payables]
+        + [{"Vencimento": item.due_date, "Tipo": "A receber", "Valor": float(item.amount)} for item in receivables]
+    ).groupby(["Vencimento", "Tipo"], as_index=False)["Valor"].sum()
+    chart = px.bar(timeline, x="Vencimento", y="Valor", color="Tipo", barmode="group",
+                   color_discrete_map={"A pagar": CHART_COLORS[2], "A receber": CHART_COLORS[0]})
+    chart.update_layout(height=320, legend_title_text="")
+    apply_chart_theme(chart)
+    st.plotly_chart(chart.update_traces(hovertemplate="%{x}<br><b>R$ %{y:,.2f}</b><extra></extra>"), width="stretch")
+
+    pay_tab, receive_tab = st.tabs([f"A pagar ({len(payables)})", f"A receber ({len(receivables)})"])
+    with pay_tab:
+        statuses = sorted({item.status for item in payables})
+        chosen = st.multiselect("Status", statuses, default=statuses, key="reports.finance_status") if statuses else []
+        pay_frame = pd.DataFrame([{
+            "Vencimento": item.due_date, "Descrição": item.description, "Categoria": item.category,
+            "Tipo": "Fixa" if item.category in FIXED_EXPENSES else "Variável",
+            "Valor": float(item.amount), "Status": item.status,
+        } for item in payables if item.status in chosen])
+        if pay_frame.empty:
+            st.info("Nenhuma conta a pagar com esses filtros.")
+        else:
+            shown = _with_currency(pay_frame, ["Valor"])
+            shown["Vencimento"] = pay_frame["Vencimento"].map(date_only)
+            st.dataframe(shown, width="stretch", hide_index=True)
+            fixed = float(pay_frame.loc[pay_frame["Tipo"] == "Fixa", "Valor"].sum())
+            st.caption(f"Fixas {currency(fixed)} · Variáveis {currency(float(pay_frame['Valor'].sum()) - fixed)}")
+            _export_buttons(pay_frame, f"contas_pagar_{start:%Y%m%d}_{end:%Y%m%d}", "reports.payables_export")
+    with receive_tab:
+        receive_frame = pd.DataFrame([{
+            "Vencimento": item.due_date, "Descrição": item.description, "Valor": float(item.amount), "Status": item.status,
+        } for item in receivables])
+        if receive_frame.empty:
+            st.info("Nenhum recebível no período.")
+        else:
+            shown = _with_currency(receive_frame, ["Valor"])
+            shown["Vencimento"] = receive_frame["Vencimento"].map(date_only)
+            st.dataframe(shown, width="stretch", hide_index=True)
+            _export_buttons(receive_frame, f"recebiveis_{start:%Y%m%d}_{end:%Y%m%d}", "reports.receivables_export")
+
+
+# --------------------------------------------------------------------------- DRE
+
+def _dre_figures(session: Session, start: date, end: date) -> dict[str, float]:
+    gross = float(sum(order.total for order in _sales(session, start, end)))
+    discounts = float(session.scalar(select(func.coalesce(func.sum(Comanda.discount), 0)).where(
+        Comanda.status == "Fechada", func.date(Comanda.closed_at) >= start, func.date(Comanda.closed_at) <= end)) or 0)
+    costs = float(cmv_for_period(session, start, end)["cost"])
+    expenses = float(sum(item.amount for item in session.scalars(select(Payable).where(
+        Payable.status == "Pago", Payable.due_date >= start, Payable.due_date <= end)).all()))
+    net = gross - discounts
+    return {"gross": gross, "discounts": discounts, "net": net, "costs": costs, "gross_profit": net - costs,
+            "expenses": expenses, "operating": net - costs - expenses}
+
+
 def _dre_report(session: Session) -> None:
     start, end = _period()
-    orders = _sales(session, start, end)
-    gross = sum(order.total for order in orders)
-    costs = cmv_for_period(session, start, end)["cost"]
-    expenses = session.scalars(select(Payable).where(Payable.status == "Pago", Payable.due_date >= start, Payable.due_date <= end)).all()
-    expense_total = sum(item.amount for item in expenses)
-    lines = [("Receita bruta", gross), ("(-) Descontos", 0), ("Receita líquida", gross),
-             ("(-) Custos dos produtos", -costs), ("Lucro bruto", gross - costs),
-             ("(-) Despesas", -expense_total), ("Lucro operacional", gross - costs - expense_total),
-             ("(-) Impostos", 0), ("Lucro líquido", gross - costs - expense_total)]
-    st.dataframe([{"Demonstrativo": label, "Valor": currency(value),
-                   "% Receita líquida": f"{value / gross:.1%}" if gross else "-"} for label, value in lines], width="stretch", hide_index=True)
-    waterfall = go.Figure(
-        go.Waterfall(
-            name="DRE",
-            orientation="v",
-            measure=["absolute", "relative", "relative", "total"],
-            x=["Receita líquida", "Custos", "Despesas", "Lucro operacional"],
-            y=[gross, -costs, -expense_total, gross - costs - expense_total],
-            connector={"line": {"color": "rgba(48,37,29,0.35)"}},
-            increasing={"marker": {"color": CHART_COLORS[0]}},
-            decreasing={"marker": {"color": CHART_COLORS[2]}},
-            totals={"marker": {"color": CHART_COLORS[1]}},
-            text=[
-                currency(gross),
-                currency(-costs),
-                currency(-expense_total),
-                currency(gross - costs - expense_total),
-            ],
-            textposition="outside",
-        )
-    )
+    current = _dre_figures(session, start, end)
+    previous_start, previous_end = _previous_period(start, end)
+    previous = _dre_figures(session, previous_start, previous_end)
+
+    def lines(figures: dict[str, float]) -> list[tuple[str, float]]:
+        return [("Receita bruta", figures["gross"]), ("(-) Descontos", -figures["discounts"]),
+                ("Receita líquida", figures["net"]), ("(-) Custos dos produtos", -figures["costs"]),
+                ("Lucro bruto", figures["gross_profit"]), ("(-) Despesas pagas", -figures["expenses"]),
+                ("Lucro operacional", figures["operating"]), ("(-) Impostos", 0.0),
+                ("Lucro líquido", figures["operating"])]
+
+    _kpis([
+        ("Receita líquida", currency(current["net"]), "Bruta menos descontos", _trend(current["net"], previous["net"])),
+        ("Lucro bruto", currency(current["gross_profit"]), "Após custo dos produtos",
+         _trend(current["gross_profit"], previous["gross_profit"])),
+        ("Lucro operacional", currency(current["operating"]), "Após despesas pagas",
+         _trend(current["operating"], previous["operating"])),
+        ("Margem operacional", f"{current['operating'] / current['net']:.1%}" if current["net"] else "-",
+         "Lucro operacional ÷ receita líquida", ""),
+    ])
+    rows = []
+    for (label, value), (_, before) in zip(lines(current), lines(previous)):
+        rows.append({
+            "Demonstrativo": label, "Valor": currency(value),
+            "% Receita líquida": f"{value / current['net']:.1%}" if current["net"] else "-",
+            f"Período anterior ({_period_label(previous_start, previous_end)})": currency(before),
+            "Variação": f"{(value - before) / abs(before):+.0%}" if before else "-",
+        })
+    st.dataframe(rows, width="stretch", hide_index=True)
+    waterfall = go.Figure(go.Waterfall(
+        name="DRE", orientation="v", measure=["absolute", "relative", "relative", "relative", "total"],
+        x=["Receita bruta", "Descontos", "Custos", "Despesas", "Lucro operacional"],
+        y=[current["gross"], -current["discounts"], -current["costs"], -current["expenses"], current["operating"]],
+        connector={"line": {"color": "rgba(48,37,29,0.35)"}},
+        increasing={"marker": {"color": CHART_COLORS[0]}}, decreasing={"marker": {"color": CHART_COLORS[2]}},
+        totals={"marker": {"color": CHART_COLORS[1]}},
+        text=[currency(current["gross"]), currency(-current["discounts"]), currency(-current["costs"]),
+              currency(-current["expenses"]), currency(current["operating"])],
+        textposition="outside", hovertemplate="%{x}<br><b>R$ %{y:,.2f}</b><extra></extra>",
+    ))
     waterfall.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), showlegend=False)
     apply_chart_theme(waterfall)
     st.plotly_chart(waterfall, width="stretch")
-    st.caption("Descontos e impostos estão zerados até que sejam parametrizados. DRE gerencial estimada com custos e despesas cadastrados.")
-
-
-def _peak_report(session: Session) -> None:
-    window_label = persistent_selectbox(
-        "Janela de análise",
-        ["7 dias", "15 dias", "30 dias"],
-        key="reports.peak_window",
-        default="7 dias",
-    )
-    window_days = int(window_label.split()[0])
-    end = local_today()
-    start = end - timedelta(days=window_days - 1)
-    orders = _sales(session, start, end)
-    if not orders:
-        st.info("Sem dados para identificar horários de pico.")
-        return
-    hours = pd.DataFrame([{"Hora": order.created_at.hour, "Pedidos": 1} for order in orders])
-    summary = hours.groupby("Hora", as_index=False)["Pedidos"].sum().sort_values("Hora")
-    busiest = summary.loc[summary["Pedidos"].idxmax()]
-    quietest = summary.loc[summary["Pedidos"].idxmin()]
-    st.markdown(
-        f"<div style='color:#4A3527;font-weight:600;'>"
-        f"Período: {start:%d/%m/%Y} a {end:%d/%m/%Y} · "
-        f"Maior movimento: {int(busiest['Hora']):02d}h · "
-        f"Menor movimento (com vendas): {int(quietest['Hora']):02d}h"
-        "</div>",
-        unsafe_allow_html=True,
-    )
-    summary["Faixa"] = summary["Hora"].map(lambda hour: f"{int(hour):02d}h")
-    summary["Tipo"] = "Demais horários"
-    summary.loc[summary["Hora"] == int(busiest["Hora"]), "Tipo"] = "Pico de pedidos"
-    summary.loc[summary["Hora"] == int(quietest["Hora"]), "Tipo"] = "Menor movimento"
-    bar = px.bar(
-        summary,
-        x="Pedidos",
-        y="Faixa",
-        orientation="h",
-        color="Tipo",
-        color_discrete_map={
-            "Pico de pedidos": "#B08968",
-            "Menor movimento": "#6D4C41",
-            "Demais horários": "#3F6B52",
-        },
-        category_orders={"Tipo": ["Pico de pedidos", "Menor movimento", "Demais horários"]},
-        text="Pedidos",
-    )
-    bar.update_layout(
-        height=360,
-        margin=dict(l=0, r=0, t=8, b=0),
-        legend_title_text="Legenda",
-        font={"color": "#30251D"},
-        legend={
-            "font": {"color": "#30251D", "size": 14},
-            "title": {"font": {"color": "#30251D", "size": 15}},
-        },
-        xaxis={"title": {"text": "Quantidade de pedidos", "font": {"color": "#30251D"}},
-               "tickfont": {"color": "#30251D"}},
-        yaxis={"title": {"text": "Faixa", "font": {"color": "#30251D"}},
-               "tickfont": {"color": "#30251D"},
-               "categoryorder": "array",
-               "categoryarray": summary["Faixa"].tolist()},
-    )
-    bar.update_traces(textposition="outside", cliponaxis=False, texttemplate="%{text}", textfont={"color": "#30251D"})
-    apply_chart_theme(bar)
-    st.plotly_chart(bar, width="stretch", config={"displayModeBar": False})
+    st.caption("DRE gerencial estimada: descontos vêm das comandas fechadas; despesas, das contas pagas no período. "
+               "Impostos seguem zerados até serem parametrizados.")
+    _export_buttons(pd.DataFrame(rows), f"dre_{start:%Y%m%d}_{end:%Y%m%d}", "reports.dre_export")

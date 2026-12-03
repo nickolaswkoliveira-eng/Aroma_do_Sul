@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 import streamlit as st
 
-from components.layout import flash, metric_card, section_heading
+from components.layout import confirm_action, flash, metric_card, section_heading
 from models.entities import CashMovement, CashSession, ComandaOrder, Order, OrderItem, OwnConsumption, Product
 from services.domain import add_cash_movement, cash_balance, close_cash, open_cash, register_own_consumption
 from utils.formatting import currency, date_time
@@ -188,8 +188,15 @@ def render(session: Session) -> None:
         st.dataframe([{"Data": date_time(item.created_at), "Tipo": item.movement_type, "Forma": item.method,
                        "Valor": currency(item.amount), "Descrição": item.description} for item in movements], width="stretch", hide_index=True)
     _render_own_consumption(session)
-    if st.button("Fechar caixa", type="secondary"):
+    def _close_current_cash() -> None:
         final = close_cash(session, cash)
         st.session_state["cash.last_closed_id"] = cash.id
         flash(f"Caixa fechado. Saldo apurado: {currency(final)}", "🔒")
-        st.rerun()
+
+    if st.button("Fechar caixa", type="secondary", key="cash.close_button"):
+        confirm_action(
+            "cash.close", "Fechar o caixa?",
+            f"O turno de {cash.operator} será encerrado com saldo atual de {currency(balance)}. "
+            "Novos pedidos ficam bloqueados até abrir outro turno.",
+            _close_current_cash, confirm_label="Fechar caixa",
+        )

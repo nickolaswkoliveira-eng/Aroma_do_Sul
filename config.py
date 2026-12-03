@@ -54,6 +54,8 @@ MODULO_DRE = _bool_setting("MODULO_DRE", True)
 MODULO_INTELIGENCIA = _bool_setting("MODULO_INTELIGENCIA", True)
 MODULO_NFE = _bool_setting("MODULO_NFE", False)
 MODULO_WHATSAPP = _bool_setting("MODULO_WHATSAPP", False)
+# Cardápio público por QR: só existe a base de dados (services/public_menu.py); sem tela, em standby.
+MODULO_CARDAPIO_QR = _bool_setting("MODULO_CARDAPIO_QR", False)
 MODO_HOMOLOGACAO = _bool_setting("MODO_HOMOLOGACAO", _running_tests())
 MODO_DEMONSTRACAO = _bool_setting("MODO_DEMONSTRACAO", False)
 

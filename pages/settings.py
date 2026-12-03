@@ -8,7 +8,7 @@ from components.layout import section_heading
 from config import (
     APP_TIMEZONE, BACKUP_DIRECTORY, BACKUP_RETENTION_COUNT, DATABASE_URL,
     DEMO_DATABASE_URL, MODULO_DRE, MODULO_FINANCEIRO, MODULO_INTELIGENCIA,
-    MODULO_NFE, MODULO_USUARIOS, MODULO_WHATSAPP, MODO_HOMOLOGACAO,
+    MODULO_CARDAPIO_QR, MODULO_NFE, MODULO_USUARIOS, MODULO_WHATSAPP, MODO_HOMOLOGACAO,
     MODO_DEMONSTRACAO,
 )
 from database.connection import demo_engine, engine
@@ -296,6 +296,7 @@ def render(session) -> None:
                 "Usuários": MODULO_USUARIOS,
                 "NFe": MODULO_NFE,
                 "WhatsApp": MODULO_WHATSAPP,
+                "Cardápio QR (base, em standby)": MODULO_CARDAPIO_QR,
             }
             for label, enabled in flags.items():
                 st.write(f"{'Ativo' if enabled else 'Desativado'} · {label}")

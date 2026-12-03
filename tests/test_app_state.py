@@ -39,12 +39,32 @@ class AppStateTests(unittest.TestCase):
         app = AppTest.from_file(str(app_file)).run()
         app.session_state["active_page"] = "Relatórios"
         app.run()
-        app.button(key="report_Produtos").click().run()
+        app.segmented_control(key="reports.picker").set_value("Produtos").run()
         app.session_state["active_page"] = "Início"
         app.run()
         app.session_state["active_page"] = "Relatórios"
         app.run()
         self.assertEqual(app.session_state["report_section"], "Produtos")
+        self.assertEqual(len(app.exception), 0)
+
+    def test_every_report_renders_without_errors(self):
+        app_file = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(app_file)).run()
+        app.session_state["active_page"] = "Relatórios"
+        app.run()
+        for report in ("Vendas", "Produtos", "Horários", "Caixa", "Estoque", "Financeiro", "DRE"):
+            app.segmented_control(key="reports.picker").set_value(report).run()
+            self.assertEqual(app.session_state["report_section"], report)
+            self.assertEqual(len(app.exception), 0, f"Relatório {report}: {[e.value for e in app.exception]}")
+
+    def test_sales_report_has_a_single_period_control(self):
+        app_file = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(app_file)).run()
+        app.session_state["active_page"] = "Relatórios"
+        app.run()
+        labels = [control.label for control in app.segmented_control]
+        self.assertEqual(labels.count("Período"), 1)
+        self.assertEqual(len(app.date_input), 0)
         self.assertEqual(len(app.exception), 0)
 
     def test_home_displays_fast_operational_summary(self):
@@ -81,10 +101,21 @@ class AppStateTests(unittest.TestCase):
     def test_home_action_opens_module_with_single_click(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
         app = AppTest.from_file(str(app_file)).run()
-        app.button(key="home_action_Comandas").click().run()
-        self.assertEqual(app.session_state["active_page"], "Comandas")
+        app.button(key="home_action_Pedidos").click().run()
+        self.assertEqual(app.session_state["active_page"], "Pedidos")
         titles = [element.value for element in app.title]
-        self.assertIn("Comandas", titles)
+        self.assertIn("Pedidos", titles)
+        self.assertEqual(len(app.exception), 0)
+
+    def test_home_has_no_duplicate_module_shortcuts(self):
+        app_file = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(app_file)).run()
+        keys = [button.key for button in app.button]
+        self.assertEqual(len(keys), len(set(keys)))
+        for removed in ("home_action_Comandas", "home_action_Cozinha", "home_action_Caixa", "home_action_Estoque"):
+            self.assertNotIn(removed, keys)
+        app.button(key="home_kpi_Caixa").click().run()
+        self.assertEqual(app.session_state["active_page"], "Caixa")
         self.assertEqual(len(app.exception), 0)
 
     def test_logout_reset_clears_session_values_on_next_run(self):

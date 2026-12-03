@@ -50,6 +50,15 @@ def persistent_selectbox(label: str, options, key: str, default=None, **kwargs):
     return st.selectbox(label, options, key=key, on_change=persist_widget, args=(key,), **kwargs)
 
 
+def persistent_segmented_control(label: str, options, key: str, default=None, **kwargs):
+    """Chips de seleção única que lembram a escolha ao trocar de página. Desmarcar volta ao padrão."""
+    options = list(options)
+    if default is None:
+        default = options[0] if options else None
+    _prepare_widget(key, default, options)
+    return st.segmented_control(label, options, key=key, on_change=persist_widget, args=(key,), **kwargs) or default
+
+
 def persistent_date_input(label: str, key: str, default, **kwargs):
     _prepare_widget(key, default)
     return st.date_input(label, key=key, on_change=persist_widget, args=(key,), **kwargs)
