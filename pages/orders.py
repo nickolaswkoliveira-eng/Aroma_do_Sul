@@ -174,21 +174,22 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
         with search_column:
             search = persistent_text_input("Buscar produto", key="orders.search", placeholder="Nome ou código")
         quick_buttons_per_row = 5
-        for start in range(0, len(category_names), quick_buttons_per_row):
-            chunk = category_names[start:start + quick_buttons_per_row]
-            row = st.columns(len(chunk))
-            for index, name in enumerate(chunk):
-                with row[index]:
-                    if st.button(
-                        name,
-                        key=f"quick_category_{start + index}",
-                        width="stretch",
-                        type="primary" if selected_category == name else "secondary",
-                    ):
-                        st.session_state["orders.category"] = name
-                        persist_value("orders.category", name)
-                        st.session_state["orders.catalog_page"] = 1
-                        st.rerun(scope="fragment")
+        with st.container(key="orders_category_chips"):
+            for start in range(0, len(category_names), quick_buttons_per_row):
+                chunk = category_names[start:start + quick_buttons_per_row]
+                row = st.columns(len(chunk))
+                for index, name in enumerate(chunk):
+                    with row[index]:
+                        if st.button(
+                            name,
+                            key=f"quick_category_{start + index}",
+                            width="stretch",
+                            type="primary" if selected_category == name else "secondary",
+                        ):
+                            st.session_state["orders.category"] = name
+                            persist_value("orders.category", name)
+                            st.session_state["orders.catalog_page"] = 1
+                            st.rerun(scope="fragment")
         filter_mode = "Todos"
     else:
         category_column, mode_column, search_column = st.columns([1, 1, 2])
@@ -223,41 +224,42 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
             st.caption(f"{len(visible)} produtos disponíveis")
         if not visible:
             st.info("Nenhum produto corresponde aos filtros atuais.")
-        grid = st.columns(4 if quick_mode else 3)
-        for index, product in enumerate(visible):
-            with grid[index % (4 if quick_mode else 3)]:
-                if quick_mode:
-                    if st.button(
-                        f"{product.name}\n{currency(product.sale_price)}",
-                        key=f"quick_add_{product.id}",
-                        width="stretch",
-                        disabled=not cash_open,
-                    ):
-                        current = st.session_state.cart.get(product.id, {"quantity": 0, "notes": ""})
-                        current["quantity"] += 1
-                        st.session_state.cart[product.id] = current
-                    st.caption(f"{product.code} · {category_by_id.get(product.category_id, 'Produto')}")
-                else:
-                    with st.container(key=f"product_card_{product.id}"):
-                        stock = stock_by_product.get(product.id)
-                        stock_label = f"{stock.quantity:g} {product.unit} em estoque" if stock else "Sem saldo cadastrado"
-                        st.markdown(f'<div class="product-card"><div class="panel-label">{category_by_id.get(product.category_id, "Produto")}</div><div class="module-title">{product.name}</div><div class="panel-value">{currency(product.sale_price)}</div><div class="panel-note">{product.code} · {stock_label}</div></div>', unsafe_allow_html=True)
-                        if st.button("★" if product.id in favorites else "☆", key=f"favorite_{product.id}",
-                                     help="Remover dos favoritos" if product.id in favorites else "Adicionar aos favoritos"):
-                            if product.id in favorites:
-                                favorites.remove(product.id)
-                            else:
-                                favorites.add(product.id)
-                            st.rerun(scope="fragment")
-                        quantity = persistent_number_input("Quantidade", key=f"orders.quantity.{product.id}",
-                                                           default=1, min_value=1, max_value=50)
-                        note = persistent_text_input("Observação", key=f"orders.note.{product.id}",
-                                                     placeholder="Ex.: sem açúcar")
-                        if st.button("Adicionar", key=f"add_{product.id}", width="stretch", disabled=not cash_open):
-                            current = st.session_state.cart.get(product.id, {"quantity": 0, "notes": note})
-                            current["quantity"] += int(quantity)
-                            current["notes"] = note
+        with st.container(key="orders_product_grid"):
+            grid = st.columns(4 if quick_mode else 3)
+            for index, product in enumerate(visible):
+                with grid[index % (4 if quick_mode else 3)]:
+                    if quick_mode:
+                        if st.button(
+                            f"{product.name}\n{currency(product.sale_price)}",
+                            key=f"quick_add_{product.id}",
+                            width="stretch",
+                            disabled=not cash_open,
+                        ):
+                            current = st.session_state.cart.get(product.id, {"quantity": 0, "notes": ""})
+                            current["quantity"] += 1
                             st.session_state.cart[product.id] = current
+                        st.caption(f"{product.code} · {category_by_id.get(product.category_id, 'Produto')}")
+                    else:
+                        with st.container(key=f"product_card_{product.id}"):
+                            stock = stock_by_product.get(product.id)
+                            stock_label = f"{stock.quantity:g} {product.unit} em estoque" if stock else "Sem saldo cadastrado"
+                            st.markdown(f'<div class="product-card"><div class="panel-label">{category_by_id.get(product.category_id, "Produto")}</div><div class="module-title">{product.name}</div><div class="panel-value">{currency(product.sale_price)}</div><div class="panel-note">{product.code} · {stock_label}</div></div>', unsafe_allow_html=True)
+                            if st.button("★" if product.id in favorites else "☆", key=f"favorite_{product.id}",
+                                         help="Remover dos favoritos" if product.id in favorites else "Adicionar aos favoritos"):
+                                if product.id in favorites:
+                                    favorites.remove(product.id)
+                                else:
+                                    favorites.add(product.id)
+                                st.rerun(scope="fragment")
+                            quantity = persistent_number_input("Quantidade", key=f"orders.quantity.{product.id}",
+                                                               default=1, min_value=1, max_value=50)
+                            note = persistent_text_input("Observação", key=f"orders.note.{product.id}",
+                                                         placeholder="Ex.: sem açúcar")
+                            if st.button("Adicionar", key=f"add_{product.id}", width="stretch", disabled=not cash_open):
+                                current = st.session_state.cart.get(product.id, {"quantity": 0, "notes": note})
+                                current["quantity"] += int(quantity)
+                                current["notes"] = note
+                                st.session_state.cart[product.id] = current
         if page_count > 1:
             previous, page_label, next_button = st.columns([1, 2, 1])
             if previous.button("←", help="Produtos anteriores", disabled=catalog_page <= 1, key="orders.catalog.previous"):

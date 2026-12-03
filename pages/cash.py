@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 import streamlit as st
 
-from components.layout import metric_card, section_heading
+from components.layout import flash, metric_card, section_heading
 from models.entities import CashMovement, CashSession, ComandaOrder, Order, OrderItem, OwnConsumption, Product
 from services.domain import add_cash_movement, cash_balance, close_cash, open_cash, register_own_consumption
 from utils.formatting import currency, date_time
@@ -109,7 +109,7 @@ def _render_own_consumption(session: Session) -> None:
                 session, options[label], int(quantity), consumed_by,
                 responsible=st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
             )
-            st.success(f"Consumo registrado. Perda de {currency(cost)}.")
+            flash(f"Consumo registrado. Perda de {currency(cost)}.", "📝")
             st.rerun()
         except ValueError as error:
             st.error(str(error))
@@ -133,7 +133,7 @@ def render(session: Session) -> None:
         if st.button("Abrir caixa", type="primary", key="cash.open_button"):
             try:
                 open_cash(session, opening, operator)
-                st.success("Caixa aberto.")
+                flash("Caixa aberto.", "💰")
                 st.rerun()
             except ValueError as error:
                 st.error(str(error))
@@ -179,7 +179,7 @@ def render(session: Session) -> None:
         try:
             add_cash_movement(session, cash, movement_type, method, amount, description,
                               st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"))
-            st.success("Movimento registrado.")
+            flash("Movimento registrado.", "✅")
             st.rerun()
         except ValueError as error:
             st.error(str(error))
@@ -191,5 +191,5 @@ def render(session: Session) -> None:
     if st.button("Fechar caixa", type="secondary"):
         final = close_cash(session, cash)
         st.session_state["cash.last_closed_id"] = cash.id
-        st.success(f"Caixa fechado. Saldo apurado: {currency(final)}")
+        flash(f"Caixa fechado. Saldo apurado: {currency(final)}", "🔒")
         st.rerun()

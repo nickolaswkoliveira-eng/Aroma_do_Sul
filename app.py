@@ -2,7 +2,7 @@ import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from components.layout import configure_page, top_navigation
+from components.layout import configure_page, show_flash, top_navigation
 from components.qr_code import render_qr
 from config import (
     APP_NAME, MODULO_DRE, MODULO_FINANCEIRO, MODULO_INTELIGENCIA,
@@ -109,6 +109,17 @@ def _init_database_throttled() -> bool:
     return True
 
 
+def _is_supabase_pause_error(error: Exception) -> bool:
+    # O pooler do Supabase (Supavisor) devolve "tenant/user not found" quando o
+    # projeto do plano gratuito foi pausado por inatividade (comum após ~7 dias sem conexões).
+    message = str(error).lower()
+    return "pooler.supabase.com" in message and (
+        "tenant or user not found" in message
+        or "tenant/user" in message
+        or "enotfound" in message
+    )
+
+
 def main() -> None:
     configure_page()
     initialize_app_state()
@@ -119,9 +130,26 @@ def main() -> None:
             seed_access_control(session)
             st.session_state["_acl_seeded"] = True
     except (SQLAlchemyError, OSError, ValueError) as error:
-        st.error("Banco de dados indisponível ou protegido contra uma configuração insegura.")
-        st.caption("As operações foram interrompidas para evitar perda ou gravação duplicada.")
-        st.code(str(error), language="text")
+        if _is_supabase_pause_error(error):
+            st.error("O projeto Supabase parece estar pausado por inatividade.")
+            st.markdown(
+                "Projetos no plano gratuito do Supabase pausam automaticamente após alguns "
+                "dias sem nenhuma conexão. Para reativar:\n\n"
+                "1. Acesse o [painel do Supabase](https://supabase.com/dashboard) e abra o projeto.\n"
+                "2. Clique em **Restore project** e aguarde 1–2 minutos.\n"
+                "3. Recarregue esta página.\n\n"
+                "Para evitar que isso se repita, configure um \"ping\" periódico no banco "
+                "(por exemplo, publicando este repositório no GitHub e cadastrando os segredos "
+                "`DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` e "
+                "`BACKUP_ENCRYPTION_KEY` para que o workflow agendado "
+                "`.github/workflows/backup.yml` rode diariamente, ou use um monitor de uptime "
+                "externo apontando para esta URL)."
+            )
+        else:
+            st.error("Banco de dados indisponível ou protegido contra uma configuração insegura.")
+            st.caption("As operações foram interrompidas para evitar perda ou gravação duplicada.")
+        with st.expander("Detalhes técnicos"):
+            st.code(str(error), language="text")
         return
     try:
         if MODO_DEMONSTRACAO:
@@ -202,10 +230,13 @@ def main() -> None:
         if "Relatórios" in visible:
             visible["Visão geral"] = (dashboard.render, "reports", "◷", "Indicadores gerenciais do negócio.")
 
+        # Módulos operacionais ficam sempre visíveis na barra; o restante vai para "Mais".
+        primary_items = [name for name in ("Pedidos", "Comandas", "Cozinha", "Caixa", "Estoque")
+                         if name in visible]
         management_items = []
         if "Visão geral" in visible:
             management_items.append(("Visão geral", "Visão geral"))
-        for name in ("Comandas", "Relatórios", "Financeiro"):
+        for name in ("Relatórios", "Financeiro"):
             if name in visible:
                 management_items.append((name, name))
         intelligence_items = (
@@ -221,14 +252,6 @@ def main() -> None:
             "Configurações": configuration_items,
         }
         profile_name = "Homologação" if MODO_HOMOLOGACAO else current_user.full_name
-        top_navigation(
-            groups,
-            profile_name,
-            _navigate,
-            None if MODO_HOMOLOGACAO else _logout,
-            mobile_destinations=tuple(visible),
-        )
-
         if st.session_state.active_page == "Início":
             requested_page = st.query_params.get("pagina")
             if requested_page in visible:
@@ -240,6 +263,16 @@ def main() -> None:
             st.session_state.active_page = "Início"
             st.query_params.clear()
             st.rerun()
+        top_navigation(
+            groups,
+            profile_name,
+            _navigate,
+            None if MODO_HOMOLOGACAO else _logout,
+            mobile_destinations=tuple(visible),
+            primary=primary_items,
+            active_page=selected,
+        )
+        show_flash()
         if selected == "Início":
             dashboard.render_operational_home(
                 session,

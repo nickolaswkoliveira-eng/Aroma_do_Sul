@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 import streamlit as st
 
-from components.layout import metric_card, section_heading
+from components.layout import flash, metric_card, section_heading
 from models.entities import CashSession, Comanda, ComandaOrder, Customer, Order, OrderItem, Product
 from services.domain import (
     PAYMENT_METHODS, TABLE_MAX, apply_comanda_discount, assign_comanda_table, close_comanda,
@@ -364,7 +364,7 @@ def render(
                             table_number,
                             st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
                         )
-                        st.success("Mesa atualizada.")
+                        flash("Mesa atualizada.", "🪑")
                         st.rerun()
                     except ValueError as error:
                         st.error(str(error))

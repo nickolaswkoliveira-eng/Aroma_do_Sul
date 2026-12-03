@@ -2,7 +2,7 @@ from datetime import timedelta
 from sqlalchemy import func, select
 import streamlit as st
 
-from components.layout import metric_card, section_heading
+from components.layout import flash, metric_card, section_heading
 from database.connection import get_session
 from models.entities import Order, OrderItem, Product
 from services.domain import update_order_status
@@ -91,7 +91,12 @@ def _render_queue_content(session, responsible: str, show_auto_refresh_caption: 
             for order in board_orders:
                 with st.container(key=f"kitchen_order_{order.id}"):
                     table_label = f"Mesa {order.table_number:02d}" if order.table_number is not None else "Sem mesa"
-                    st.markdown(f"**Pedido #{order.id} · {table_label}** · {order.status}")
+                    waited = int((now - order.created_at).total_seconds() // 60)
+                    urgency = "late" if waited >= 20 else "warn" if waited >= 10 else "ok"
+                    st.markdown(
+                        f'**Pedido #{order.id} · {table_label}** <span class="age-badge age-{urgency}">{waited} min</span>',
+                        unsafe_allow_html=True,
+                    )
                     st.caption(f"Recebido às {order.created_at:%H:%M} · há {int((now - order.created_at).total_seconds() // 60)} min")
                     for item in items_by_order.get(order.id, []):
                         product = products_by_id.get(item.product_id)
@@ -116,6 +121,8 @@ def _render_queue_content(session, responsible: str, show_auto_refresh_caption: 
                         if st.button(button_label, key=f"status_{order.id}", type="primary", width="stretch"):
                             try:
                                 update_order_status(session, order, next_status, responsible)
+                                flash(f"Pedido #{order.id}: {next_status}",
+                                      {"Em preparo": "🔥", "Pronto": "✅", "Entregue": "📦", "Finalizado": "🏁"}.get(next_status, "✅"))
                                 st.rerun()
                             except ValueError as error:
                                 st.error(str(error))

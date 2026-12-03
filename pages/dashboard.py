@@ -96,16 +96,22 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
                     st.metric(label, value, help=help_text)
 
     attention_items = []
-    if critical:
-        attention_items.append(f"{critical} item(ns) de estoque exigem atenção.")
+    if critical and "Estoque" in available_pages:
+        attention_items.append((f"📦 {critical} item(ns) de estoque exigem atenção", "Ver estoque", "Estoque"))
     if not session.scalar(select(CashSession.id).where(CashSession.is_open.is_(True)).limit(1)) and "Caixa" in available_pages:
-        attention_items.append("Caixa fechado.")
+        attention_items.append(("💰 Caixa fechado", "Abrir caixa", "Caixa"))
     if active_orders:
-        attention_items.append(f"{active_orders} pedido(s) aguardam andamento.")
+        target = "Cozinha" if "Cozinha" in available_pages else "Pedidos"
+        if target in available_pages:
+            attention_items.append((f"👨‍🍳 {active_orders} pedido(s) aguardam andamento", "Abrir " + target.lower(), target))
     if attention_items:
         st.subheader("Atenção agora")
-        for item in attention_items:
-            st.write(f"• {item}")
+        with st.container(key="home_attention"):
+            for index, (text, button_label, destination) in enumerate(attention_items):
+                text_column, button_column = st.columns([3, 1], vertical_alignment="center")
+                text_column.markdown(f'<div class="attention-row">{escape(text)}</div>', unsafe_allow_html=True)
+                button_column.button(button_label, key=f"home_attention_{index}_{destination}", width="stretch",
+                                     on_click=on_navigate, args=(destination,))
     if stock_recommendations and "Estoque" in available_pages:
         recommendation = stock_recommendations[0]
         product = recommendation["product"]

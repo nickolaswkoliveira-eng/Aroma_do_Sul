@@ -64,8 +64,18 @@ class AppStateTests(unittest.TestCase):
     def test_mobile_navigation_opens_authorized_module(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
         app = AppTest.from_file(str(app_file)).run()
-        app.selectbox(key="mobile_nav_select").select("Pedidos").run()
+        app.button(key="bnav_Pedidos").click().run()
         self.assertEqual(app.session_state["active_page"], "Pedidos")
+        self.assertEqual(len(app.exception), 0)
+
+    def test_desktop_navigation_highlights_active_module(self):
+        app_file = Path(__file__).resolve().parents[1] / "app.py"
+        app = AppTest.from_file(str(app_file)).run()
+        app.button(key="nav_Cozinha").click().run()
+        self.assertEqual(app.session_state["active_page"], "Cozinha")
+        keys = {button.key for button in app.button}
+        self.assertIn("nav_active_Cozinha", keys)
+        self.assertNotIn("nav_Cozinha", keys)
         self.assertEqual(len(app.exception), 0)
 
     def test_home_action_opens_module_with_single_click(self):
