@@ -591,3 +591,24 @@ div[class*="st-key-kitchen_order_"]:has(.kcard-new) { animation: aroma-slide-in 
   div[class*="st-key-kitchen_order_"]:has(.kcard-new) { animation: none !important; }
   .kpi-spark-line { stroke-dashoffset: 0; }
 }
+/* ================= Login: correcoes apos revisao visual ================= */
+/* A foto e vertical (4:5): mostra inteira num painel a esquerda, sem ampliar nem cortar, e se dissolve no fundo escuro */
+.login-bg { background: radial-gradient(900px 600px at 70% 40%, rgba(194,160,108,.16), transparent 65%), #1E1712; }
+.login-bg-img { inset: 0 auto 0 0; width: min(64vw, calc(100vh * .8)); height: 100%; background-size: cover; background-position: center 70%;
+  filter: sepia(.18) saturate(1.05) brightness(.95); animation: aroma-kenburns-soft 30s ease-in-out infinite alternate; transform-origin: 30% 70%;
+  -webkit-mask-image: linear-gradient(90deg, #000 55%, transparent 100%); mask-image: linear-gradient(90deg, #000 55%, transparent 100%); }
+@keyframes aroma-kenburns-soft { from { transform: scale(1); } to { transform: scale(1.045); } }
+.login-bg-shade { background: linear-gradient(0deg, rgba(30,23,18,.55) 0%, transparent 35%), linear-gradient(90deg, transparent 40%, rgba(30,23,18,.55) 100%); }
+.login-hero .login-name { font-size: clamp(1.7rem, 3vw, 2.6rem); }
+@media (max-width: 900px) {
+  .login-bg-img { width: 100%; background-position: center 82%; -webkit-mask-image: linear-gradient(180deg, #000 55%, transparent 100%); mask-image: linear-gradient(180deg, #000 55%, transparent 100%); }
+  .login-bg-shade { background: linear-gradient(180deg, rgba(30,23,18,.35), rgba(30,23,18,.8)); }
+}
+/* Campos escuros e translucidos (o vidro, nao o branco do tema) */
+div[class*="st-key-login_card"] [data-testid="stTextInputRootElement"] { background: rgba(255,255,255,.09) !important; border: 1px solid rgba(244,233,216,.28) !important; border-radius: 10px; }
+div[class*="st-key-login_card"] [data-testid="stTextInputRootElement"] :is([data-baseweb="input"], [data-baseweb="base-input"], input, div) { background: transparent !important; border-color: transparent !important; }
+div[class*="st-key-login_card"] [data-testid="stTextInputRootElement"] input { color: #FFF8EE !important; -webkit-text-fill-color: #FFF8EE !important; caret-color: var(--gold); }
+div[class*="st-key-login_card"] [data-testid="stTextInputRootElement"] svg { color: #E9DCC8 !important; fill: currentColor; }
+div[class*="st-key-login_card"] [data-testid="stTextInputRootElement"]:focus-within { border-color: var(--gold) !important; box-shadow: 0 0 0 3px rgba(194,160,108,.35); }
+/* Texto do botao legivel (a regra de "p" do cartao estava pintando o rotulo de creme) */
+div[class*="st-key-login_card"] div.stButton > button[kind="primary"], div[class*="st-key-login_card"] div.stButton > button[kind="primary"] :is(p, span, div) { color: #2A1E15 !important; font-weight: 700; }
