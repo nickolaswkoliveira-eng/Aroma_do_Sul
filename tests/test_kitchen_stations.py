@@ -176,7 +176,7 @@ class KitchenScreenTests(unittest.TestCase):
         self.assertIn("sem pressa", mixed)
         self.assertIn("Mesa 02", mixed)
         self.assertIn("NOVO", mixed)
-        self.assertTrue(any("👤 Ana" in card for card in cards))
+        self.assertTrue(any("</svg> Ana" in card for card in cards))
 
     def test_station_filter_shows_only_orders_with_items_for_that_station(self):
         app = self._app()
