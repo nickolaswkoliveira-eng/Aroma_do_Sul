@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 import streamlit as st
 
 from components.charts import meter_html, sparkline_svg
-from components.layout import asset_uri, section_heading
+from components.layout import asset_uri, section_heading, steam_particles
 from models.entities import CashMovement, CashSession, Order, OrderItem, Payable, Product, Stock
 from services.domain import cash_balance, cash_summary, cmv_for_period, purchase_recommendations, stock_level
 from utils.clock import local_now, local_today
@@ -41,6 +41,7 @@ def render_operational_home(session: Session, user_name: str, available_pages: S
                        "rgba(74,53,39,.03) 100%)")
             st.markdown(
                 f'<div class="home-hero" style="background-image:{overlay},url({asset_uri("foto-banner.jpg")})">'
+                f'<div class="home-steam">{steam_particles(7)}</div>'
                 f'<div class="home-eyebrow">Central de operação</div>'
                 f'<div class="home-title">{escape(greeting_text)}</div>'
                 '<div class="home-description">O que você precisa fazer agora?</div></div>',

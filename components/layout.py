@@ -57,12 +57,23 @@ def brand_lockup() -> None:
     )
 
 
+def steam_particles(count: int = 12) -> str:
+    """Partículas de vapor/farinha (CSS puro); o mesmo vocabulário visual vale no login e no banner da home."""
+    step = 90 / max(count - 1, 1)
+    return "".join(
+        f'<i style="--x:{5 + index * step:.1f}%;--d:{9 + (index * 5) % 7}s;--s:{2 + index % 3}px;--w:{-(index * 1.3):.1f}s"></i>'
+        for index in range(count)
+    )
+
+
+def enter_veil() -> None:
+    """Véu escuro que se dissolve logo após o login, para o app claro não "cortar" seco a cena noturna."""
+    st.markdown('<div class="enter-veil"></div>', unsafe_allow_html=True)
+
+
 def login_hero() -> None:
     """Cena do login: foto em tela cheia (zoom lento), sombra quente, vapor e a marca em texto sobre a imagem."""
-    steam = "".join(
-        f'<i style="--x:{10 + index * 7.5:.1f}%;--d:{9 + (index * 5) % 7}s;--s:{2 + index % 3}px;--w:{-(index * 1.3):.1f}s"></i>'
-        for index in range(12)
-    )
+    steam = steam_particles(12)
     st.markdown(
         '<div class="login-bg">'
         f'<div class="login-bg-img" style="background-image:url({asset_uri("foto-login.jpg")})"></div>'

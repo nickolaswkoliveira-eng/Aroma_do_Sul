@@ -623,3 +623,42 @@ div[class*="st-key-login_card"] input:-webkit-autofill:active {
 }
 div[class*="st-key-login_card"] input { color-scheme: dark; }
 div[class*="st-key-login_card"] [data-testid="InputInstructions"], div[class*="st-key-login_card"] [data-testid="InputInstructions"] * { color: #BBA993 !important; }
+/* ================= Continuidade login -> app v5 ================= */
+/* Veu que se dissolve apos o login */
+.enter-veil { position: fixed; inset: 0; z-index: 100001; pointer-events: none;
+  background: radial-gradient(900px 600px at 70% 40%, rgba(194,160,108,.16), transparent 65%), #1E1712;
+  animation: aroma-veil .9s var(--out) .15s forwards; }
+@keyframes aroma-veil { to { opacity: 0; visibility: hidden; } }
+
+/* Barra superior: mesmo vidro do cartao de login, com filete de luz dourado e brilho ambar */
+div[class*="st-key-top_navigation"] {
+  background:
+    linear-gradient(90deg, transparent, rgba(216,183,133,.85), transparent) no-repeat 50% 0 / 72% 1px,
+    radial-gradient(520px 130px at 10% 0, rgba(194,160,108,.24), transparent 70%),
+    linear-gradient(180deg, rgba(86,62,46,.94), rgba(34,25,19,.94));
+  border: 1px solid rgba(244,233,216,.14);
+}
+
+/* Banner da home: a mesma cena do login (sombra espresso, luz ambar e vapor) */
+.home-hero { border: 1px solid rgba(194,160,108,.28); box-shadow: inset 0 1px 0 rgba(255,255,255,.14), var(--lift); isolation: isolate; }
+.home-hero::before { content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background: radial-gradient(420px 220px at 78% 30%, rgba(194,160,108,.26), transparent 65%), linear-gradient(0deg, rgba(30,23,18,.45), transparent 55%); }
+.home-hero > * { position: relative; z-index: 1; }
+.home-hero .home-title { text-shadow: 0 2px 22px rgba(0,0,0,.45); animation: aroma-rise .8s var(--out) .1s both; }
+.home-hero .home-eyebrow, .home-hero .home-description { animation: aroma-rise .8s var(--out) .25s both; }
+.home-hero .home-steam { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.home-steam i { position: absolute; bottom: -6px; left: calc(36% + var(--x) * .6); width: var(--s); height: var(--s); border-radius: 50%;
+  background: rgba(244,233,216,.6); filter: blur(1.2px); opacity: 0; animation: aroma-steam-sm var(--d) linear var(--w) infinite; }
+@keyframes aroma-steam-sm { 0% { transform: translate3d(0,0,0); opacity: 0; } 20% { opacity: .55; } 100% { transform: translate3d(16px,-190px,0); opacity: 0; } }
+
+/* Cartoes: luz dourada sutil na borda e sombra quente (mesma familia do cartao de vidro) */
+.panel, div[class*="st-key-kpi_"], .insight-card, .product-card, div[class*="st-key-module_card_"], .empty-state, div[data-testid="stForm"] {
+  border-color: rgba(194,160,108,.26);
+  box-shadow: inset 0 1px 0 #FFF, inset 0 0 0 1px rgba(194,160,108,.07), 0 1px 1px rgba(74,53,39,.05), 0 6px 18px rgba(74,53,39,.08);
+}
+.panel:hover, div[class*="st-key-kpi_"]:hover, .insight-card:hover, .product-card:hover, div[class*="st-key-module_card_"]:hover {
+  border-color: rgba(194,160,108,.6);
+  box-shadow: inset 0 1px 0 #FFF, 0 0 0 3px rgba(194,160,108,.14), 0 18px 40px rgba(74,53,39,.16);
+}
+.title-rule { background: linear-gradient(90deg, var(--gold), transparent); width: 72px; }
+@media (prefers-reduced-motion: reduce) { .enter-veil, .home-steam { display: none; } .home-hero .home-title, .home-hero .home-eyebrow, .home-hero .home-description { animation: none !important; } }

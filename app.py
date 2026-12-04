@@ -2,7 +2,7 @@ import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from components.layout import configure_page, login_hero, login_logo, show_flash, top_navigation
+from components.layout import configure_page, enter_veil, login_hero, login_logo, show_flash, top_navigation
 from components.qr_code import render_qr
 from config import (
     APP_NAME, MODULO_DRE, MODULO_FINANCEIRO, MODULO_INTELIGENCIA,
@@ -181,6 +181,7 @@ def main() -> None:
                 current_user = session.get(User, user_id) if user_id else None
                 if current_user is None or not current_user.active:
                     return
+                enter_veil()
             else:
                 token = str(st.session_state.get("auth_session_token", "") or "")
                 if token and st.session_state.get("_cookie_written_token") != token:
