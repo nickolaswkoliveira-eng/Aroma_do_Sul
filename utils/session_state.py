@@ -95,5 +95,10 @@ def persist_widget(key: str) -> None:
     st.session_state.setdefault(PERSISTENT_WIDGETS, {})[key] = st.session_state[key]
 
 
+def persistent_value(key: str, default=None):
+    """Lê um valor persistente antes de o widget ser desenhado."""
+    return st.session_state.get(PERSISTENT_WIDGETS, {}).get(key, default)
+
+
 def persist_value(key: str, value) -> None:
     st.session_state.setdefault(PERSISTENT_WIDGETS, {})[key] = value

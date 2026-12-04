@@ -17,7 +17,7 @@ from models.entities import (
 from services.domain import cmv_for_period, product_unit_costs, stock_level
 from utils.clock import local_today
 from utils.formatting import currency, date_only, date_time
-from utils.palette import CHART_COLORS, CHART_SCALE
+from utils.palette import chart_colors, chart_scale
 from utils.session_state import persistent_date_input, persistent_segmented_control
 
 REPORTS = ["Vendas", "Produtos", "Horários", "Caixa", "Estoque", "Financeiro", "DRE"]
@@ -352,7 +352,7 @@ def _sales_report(session: Session, basic: bool = False) -> None:
         if by_method:
             method_frame = pd.DataFrame([{"Forma": method, "Valor": value} for method, value in sorted(by_method.items())])
             chart = px.bar(method_frame, x="Forma", y="Valor", text=method_frame["Valor"].map(currency),
-                           color="Forma", color_discrete_sequence=CHART_SCALE)
+                           color="Forma", color_discrete_sequence=chart_scale())
             chart.update_layout(height=340, showlegend=False)
             chart.update_traces(textposition="outside")
             apply_chart_theme(chart)
@@ -362,9 +362,9 @@ def _sales_report(session: Session, basic: bool = False) -> None:
     elif labels:
         series = list(accumulate(values)) if view == "Acumulado" else values
         frame = pd.DataFrame({"Período": labels, "Faturamento": series})
-        chart = px.area(frame, x="Período", y="Faturamento", markers=True, color_discrete_sequence=CHART_COLORS) \
+        chart = px.area(frame, x="Período", y="Faturamento", markers=True, color_discrete_sequence=chart_colors()) \
             if view == "Acumulado" else \
-            px.line(frame, x="Período", y="Faturamento", markers=True, color_discrete_sequence=CHART_COLORS)
+            px.line(frame, x="Período", y="Faturamento", markers=True, color_discrete_sequence=chart_colors())
         if len(labels) == 1:
             chart.update_traces(text=[currency(series[0])], texttemplate="%{text}", textposition="top center")
         chart.update_layout(height=360, xaxis={"type": "category", "categoryorder": "array", "categoryarray": labels})
@@ -474,7 +474,7 @@ def _product_report(session: Session) -> None:
     with first:
         st.subheader(f"Ranking por {sort_by.lower()}")
         chart = px.bar(frame.head(top_n), x=sort_by, y="Produto", orientation="h", color=sort_by,
-                       color_continuous_scale=CHART_SCALE, hover_data={"Categoria": True, "Classe": True})
+                       color_continuous_scale=chart_scale(), hover_data={"Categoria": True, "Classe": True})
         chart.update_layout(height=420, yaxis={"categoryorder": "total ascending"}, margin=dict(l=0, r=0, t=10, b=0),
                             coloraxis_showscale=False)
         apply_chart_theme(chart)
@@ -482,7 +482,7 @@ def _product_report(session: Session) -> None:
     with second:
         st.subheader("Curva ABC de faturamento")
         pareto = ranked.assign(Acumulado=ranked["Faturamento"].cumsum() / total_revenue * 100).head(max(top_n, 12))
-        chart = px.line(pareto, x="Produto", y="Acumulado", markers=True, color_discrete_sequence=CHART_COLORS)
+        chart = px.line(pareto, x="Produto", y="Acumulado", markers=True, color_discrete_sequence=chart_colors())
         chart.add_hline(y=80, line_dash="dash", line_color="#C2A06C", annotation_text="80%")
         chart.update_layout(height=420, yaxis_title="Acumulado (%)", margin=dict(l=0, r=0, t=10, b=0))
         chart.update_traces(hovertemplate="%{x}<br><b>%{y:.1f}%</b> acumulado<extra></extra>")
@@ -535,7 +535,7 @@ def _peak_report(session: Session) -> None:
         pivot = (frame.groupby(["Dia", "Hora"]).size().unstack(fill_value=0)
                  .reindex(index=range(7), columns=hours, fill_value=0))
         chart = px.imshow(pivot.values, x=[f"{hour:02d}h" for hour in hours], y=weekdays, aspect="auto",
-                          color_continuous_scale=CHART_SCALE, text_auto=True, labels={"color": "Pedidos"})
+                          color_continuous_scale=chart_scale(), text_auto=True, labels={"color": "Pedidos"})
         chart.update_layout(height=380, margin=dict(l=0, r=0, t=10, b=0))
         chart.update_traces(hovertemplate="%{y} às %{x}<br><b>%{z} pedido(s)</b><extra></extra>")
         apply_chart_theme(chart)
@@ -547,7 +547,7 @@ def _peak_report(session: Session) -> None:
         by_hour.loc[by_hour["Hora"] == quietest_hour, "Tipo"] = "Menor movimento"
         chart = px.bar(
             by_hour, x="Pedidos", y="Faixa", orientation="h", color="Tipo", text="Pedidos",
-            color_discrete_map={"Pico de pedidos": "#D8B785", "Menor movimento": "#8A6A50", "Demais horários": "#6FB58A"},
+            color_discrete_map={"Pico de pedidos": chart_colors()[1], "Menor movimento": "#A98B73", "Demais horários": chart_colors()[0]},
             category_orders={"Tipo": ["Pico de pedidos", "Menor movimento", "Demais horários"]},
         )
         chart.update_layout(height=380, margin=dict(l=0, r=0, t=8, b=0), legend_title_text="",
@@ -584,7 +584,7 @@ def _cash_report(session: Session) -> None:
     } for item in movements])
     daily = frame.groupby(["Data", "Tipo"], as_index=False)["Valor"].sum()
     chart = px.bar(daily, x="Data", y="Valor", color="Tipo", barmode="group",
-                   color_discrete_map={"Entrada": CHART_COLORS[0], "Saída": CHART_COLORS[2]})
+                   color_discrete_map={"Entrada": chart_colors()[0], "Saída": chart_colors()[2]})
     chart.update_layout(height=320, legend_title_text="")
     apply_chart_theme(chart)
     st.plotly_chart(chart.update_traces(hovertemplate="%{x}<br><b>R$ %{y:,.2f}</b><extra></extra>"), width="stretch")
@@ -656,7 +656,7 @@ def _stock_report(session: Session) -> None:
     if not chart_data.empty:
         st.subheader("Cobertura de estoque (dias)")
         chart = px.bar(chart_data, x="Dias de cobertura", y="Produto", orientation="h", color="Dias de cobertura",
-                       color_continuous_scale=CHART_SCALE)
+                       color_continuous_scale=chart_scale())
         chart.update_layout(
             height=420, margin=dict(l=0, r=0, t=10, b=0), coloraxis_colorbar_title="Dias",
             yaxis={"categoryorder": "array", "categoryarray": chart_data["Produto"].tolist()[::-1]},
@@ -699,7 +699,7 @@ def _finance_report(session: Session) -> None:
         + [{"Vencimento": item.due_date, "Tipo": "A receber", "Valor": float(item.amount)} for item in receivables]
     ).groupby(["Vencimento", "Tipo"], as_index=False)["Valor"].sum()
     chart = px.bar(timeline, x="Vencimento", y="Valor", color="Tipo", barmode="group",
-                   color_discrete_map={"A pagar": CHART_COLORS[2], "A receber": CHART_COLORS[0]})
+                   color_discrete_map={"A pagar": chart_colors()[2], "A receber": chart_colors()[0]})
     chart.update_layout(height=320, legend_title_text="")
     apply_chart_theme(chart)
     st.plotly_chart(chart.update_traces(hovertemplate="%{x}<br><b>R$ %{y:,.2f}</b><extra></extra>"), width="stretch")
@@ -785,8 +785,8 @@ def _dre_report(session: Session) -> None:
         x=["Receita bruta", "Descontos", "Custos", "Despesas", "Lucro operacional"],
         y=[current["gross"], -current["discounts"], -current["costs"], -current["expenses"], current["operating"]],
         connector={"line": {"color": "rgba(48,37,29,0.35)"}},
-        increasing={"marker": {"color": CHART_COLORS[0]}}, decreasing={"marker": {"color": CHART_COLORS[2]}},
-        totals={"marker": {"color": CHART_COLORS[1]}},
+        increasing={"marker": {"color": chart_colors()[0]}}, decreasing={"marker": {"color": chart_colors()[2]}},
+        totals={"marker": {"color": chart_colors()[1]}},
         text=[currency(current["gross"]), currency(-current["discounts"]), currency(-current["costs"]),
               currency(-current["expenses"]), currency(current["operating"])],
         textposition="outside", hovertemplate="%{x}<br><b>R$ %{y:,.2f}</b><extra></extra>",

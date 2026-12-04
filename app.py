@@ -2,7 +2,7 @@ import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from components.layout import configure_page, enter_veil, login_hero, login_logo, show_flash, top_navigation
+from components.layout import configure_page, enter_veil, login_hero, login_logo, login_theme, show_flash, top_navigation
 from components.qr_code import render_qr
 from config import (
     APP_NAME, MODULO_DRE, MODULO_FINANCEIRO, MODULO_INTELIGENCIA,
@@ -19,7 +19,8 @@ from services.auth import (
     revoke_user_session, seed_access_control,
 )
 from utils.auth_cookie import clear_session_cookie, read_session_cookie, write_session_cookie
-from utils.session_state import RESET_SESSION_ON_RERUN, initialize_app_state, persistent_text_input
+from utils.theme import app_is_dark, force_dark, sync_browser_theme
+from utils.session_state import RESET_SESSION_ON_RERUN, initialize_app_state, persistent_text_input, persistent_value
 
 
 def _login_form(session, login_slot):
@@ -72,6 +73,7 @@ def _login_form(session, login_slot):
 def _login(session):
     login_slot = st.empty()
     with login_slot.container():
+        login_theme()
         hero_column, form_column = st.columns([1, 1], gap="large", vertical_alignment="center")
         with hero_column:
             login_hero()
@@ -121,8 +123,18 @@ def _is_supabase_pause_error(error: Exception) -> bool:
     )
 
 
+def _kitchen_stays_dark() -> bool:
+    # Com o app no claro, a cozinha continua escura até alguém desligar a opção na própria tela.
+    page = st.session_state.get("active_page", "Início")
+    if page == "Início":
+        page = st.query_params.get("pagina", page)
+    return page == "Cozinha" and not app_is_dark() and persistent_value("kitchen.dark", True)
+
+
 def main() -> None:
+    force_dark(_kitchen_stays_dark())
     configure_page()
+    sync_browser_theme()
     initialize_app_state()
     try:
         _init_database_throttled()

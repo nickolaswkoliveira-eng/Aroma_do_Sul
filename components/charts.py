@@ -2,7 +2,8 @@ from datetime import date, timedelta
 
 from plotly.graph_objects import Figure
 
-from utils.palette import CHART_COLORS
+from utils.palette import chart_colors
+from utils.theme import is_dark
 
 WEEKDAYS = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sab", "Dom"]
 MONTHS = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
@@ -53,19 +54,22 @@ def format_sales_series(orders: list, period: str, start: date | None = None,
 
 
 def apply_chart_theme(figure: Figure, single_point: bool = False) -> Figure:
+    dark = is_dark()
+    ink, muted, surface = ("#F4E9D8", "#BBA993", "#2A2019") if dark else ("#30251D", "#75685B", "#FFFFFF")
+    line = "244,233,216" if dark else "74,53,39"
     figure.update_layout(
-        template="plotly_dark",
+        template="plotly_dark" if dark else "plotly_white",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        font={"color": "#F4E9D8", "family": "Inter, system-ui, sans-serif"},
-        colorway=CHART_COLORS,
+        font={"color": ink, "family": "Inter, system-ui, sans-serif"},
+        colorway=chart_colors(),
         separators=",.",  # decimal "," e milhar "." (padrão brasileiro) nos rótulos e no hover
-        hoverlabel={"bgcolor": "#2A2019", "font": {"color": "#F4E9D8"}, "bordercolor": "#C2A06C"},
+        hoverlabel={"bgcolor": surface, "font": {"color": ink}, "bordercolor": "#C2A06C"},
         margin={"l": 12, "r": 12, "t": 28, "b": 12},
-        xaxis={"gridcolor": "rgba(244,233,216,0.10)", "linecolor": "rgba(244,233,216,0.28)",
-               "tickfont": {"color": "#BBA993"}},
-        yaxis={"gridcolor": "rgba(244,233,216,0.10)", "linecolor": "rgba(244,233,216,0.28)",
-               "tickfont": {"color": "#BBA993"}},
+        xaxis={"gridcolor": f"rgba({line},0.12)", "linecolor": f"rgba({line},0.30)",
+               "tickfont": {"color": muted}, "title": {"font": {"color": muted}}},
+        yaxis={"gridcolor": f"rgba({line},0.12)", "linecolor": f"rgba({line},0.30)",
+               "tickfont": {"color": muted}, "title": {"font": {"color": muted}}},
     )
     if single_point:
         figure.update_traces(mode="lines+markers+text", marker={"size": 16}, textposition="top center",

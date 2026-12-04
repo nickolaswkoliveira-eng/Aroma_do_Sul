@@ -14,6 +14,7 @@ from services.domain import (
 )
 from utils.clock import local_today
 from utils.formatting import currency, date_time, quantity
+from utils.theme import is_dark
 from utils.session_state import (
     persist_value, persistent_checkbox, persistent_number_input, persistent_segmented_control,
     persistent_selectbox, persistent_text_input,
@@ -486,15 +487,19 @@ def render(session: Session) -> None:
             if query:
                 match = table["Código"].str.contains(query, case=False, na=False) | table["Produto"].str.contains(query, case=False, na=False)
                 table = table[match]
+            dark = is_dark()
+            ink, stripes = ("#F4E9D8", ("#2A2019", "#241B15")) if dark else ("#30251D", ("#FFFFFF", "#FCFAF7"))
+            low, attention_tone, healthy = (
+                ("#4A2620; color: #FFB4A6", "#4A3A17; color: #F2CB77", "#1F3A29; color: #9AD8B0") if dark
+                else ("#FCE8E5; color: #8E332A", "#FFF3D7; color: #7C5200", "#E8F3EA; color: #315D3B"))
             def row_style(row):
-                background = "#2A2019" if row.name % 2 == 0 else "#241B15"
-                return [f"background-color: {background}; color: #F4E9D8" for _ in row]
+                return [f"background-color: {stripes[row.name % 2]}; color: {ink}" for _ in row]
             def status_style(value):
                 if value in ("Crítico", "Zerado"):
-                    return "background-color: #4A2620; color: #FFB4A6; font-weight: 700"
+                    return f"background-color: {low}; font-weight: 700"
                 if value == "Atenção":
-                    return "background-color: #4A3A17; color: #F2CB77; font-weight: 700"
-                return "background-color: #1F3A29; color: #9AD8B0; font-weight: 700"
+                    return f"background-color: {attention_tone}; font-weight: 700"
+                return f"background-color: {healthy}; font-weight: 700"
             styled_table: Styler = table.style.apply(row_style, axis=1).map(status_style, subset=["Nível"])
             st.dataframe(styled_table, width="stretch", height=440, hide_index=True)
             zero_count = sum(stock_level(stock.quantity, stock.minimum_quantity) == "Zerado"

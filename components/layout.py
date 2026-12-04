@@ -6,19 +6,22 @@ from pathlib import Path
 import streamlit as st
 
 from config import APP_NAME
+from utils.theme import THEME_OPTIONS, is_dark, request_theme, theme_preference
 
 
 ASSETS = Path(__file__).parent / "assets"
-THEME_PATH = ASSETS / "theme.css"
+THEME_PATH = ASSETS / "theme.css"            # base + tema claro
+DARK_THEME_PATH = ASSETS / "theme-dark.css"  # só o que muda no escuro
 MIME_TYPES = {".png": "image/png", ".jpg": "image/jpeg"}
 # Fonte serifada do título (lembra as letras do logo). Se o navegador não conseguir baixá-la, cai em Georgia.
 FONT_IMPORT = "@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&display=swap');"
 
 
 @st.cache_data(show_spinner=False)
-def _theme_css() -> str:
-    # O CSS fica em arquivo próprio (components/assets/theme.css); é lido uma vez e reaproveitado a cada rerun.
-    return THEME_PATH.read_text(encoding="utf-8")
+def _theme_css(dark: bool) -> str:
+    # O CSS fica em arquivos próprios (components/assets); é lido uma vez e reaproveitado a cada rerun.
+    css = THEME_PATH.read_text(encoding="utf-8")
+    return css + "\n" + DARK_THEME_PATH.read_text(encoding="utf-8") if dark else css
 
 
 @st.cache_data(show_spinner=False)
@@ -35,9 +38,10 @@ def _watermark_css() -> str:
     uri = asset_uri("logo-watermark.png")
     return (
         ':root { --wm: url(' + uri + '); }\n'
-        '[data-testid="stAppViewContainer"] { background: var(--light-amber), var(--light-umber), var(--wm) no-repeat center center / '
-        'min(62vw, 780px) fixed, var(--canvas); }\n'
-        '@media (max-width: 900px) { [data-testid="stAppViewContainer"] { background: var(--wm) '
+        '[data-testid="stAppViewContainer"] { background: var(--light-amber), var(--light-umber), '
+        'linear-gradient(var(--wm-veil), var(--wm-veil)), var(--wm) no-repeat center center / min(62vw, 780px) fixed, var(--canvas); }\n'
+        '@media (max-width: 900px) { [data-testid="stAppViewContainer"] { background: '
+        'linear-gradient(var(--wm-veil), var(--wm-veil)), var(--wm) '
         'no-repeat center center / min(92vw, 440px) fixed, var(--canvas); } }'
     )
 
@@ -46,8 +50,26 @@ def configure_page() -> None:
     from PIL import Image
 
     st.set_page_config(page_title=APP_NAME, page_icon=Image.open(ASSETS / "logo-mark.png"), layout="wide")
-    st.markdown(f"<style>{FONT_IMPORT}\n{_theme_css()}\n{_watermark_css()}</style>"
+    st.markdown(f"<style>{FONT_IMPORT}\n{_theme_css(is_dark())}\n{_watermark_css()}</style>"
                 f'<div class="home-ambient">{steam_particles(14)}</div>', unsafe_allow_html=True)
+
+
+def login_theme() -> None:
+    """O login é sempre a cena escura da marca, mesmo com o app no tema claro."""
+    if not is_dark():
+        st.markdown(f"<style>{DARK_THEME_PATH.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
+
+
+def theme_selector(key: str) -> None:
+    """Escolha de tema no menu do perfil. Trocar recarrega a página, então espera o pedido em montagem terminar."""
+    def _apply() -> None:
+        request_theme(st.session_state.get(key) or theme_preference())
+
+    cart_open = bool(st.session_state.get("cart"))
+    st.segmented_control("Tema", THEME_OPTIONS, default=theme_preference(), key=key, on_change=_apply,
+                         disabled=cart_open)
+    if cart_open:
+        st.caption("Finalize ou limpe o pedido em montagem para trocar o tema.")
 
 
 def brand_lockup() -> None:
@@ -92,11 +114,12 @@ def login_logo() -> None:
     st.markdown(f'<img class="login-logo" src="{asset_uri("logo-cream.png")}" alt="{escape(APP_NAME)}">',
                 unsafe_allow_html=True)
 
+
 def empty_state(title: str, message: str = "") -> None:
     """Estado vazio acolhedor (logo da casa ao lado da mensagem) para telas sem pendências."""
     st.markdown(
         '<div class="empty-state">'
-        f'<img src="{asset_uri("logo-cream.png")}" alt="">'
+        f'<img src="{asset_uri("logo-cream.png" if is_dark() else "logo-ink.png")}" alt="">'
         f'<div><div class="empty-state-title">{escape(title)}</div>'
         f'<div class="empty-state-text">{escape(message)}</div></div></div>',
         unsafe_allow_html=True,
@@ -188,6 +211,7 @@ def top_navigation(groups: dict[str, list[tuple[str, str]]], user_name: str,
         with columns[-1]:
             with st.popover(user_name, icon=":material/person:", use_container_width=True):
                 st.caption("Sessão ativa")
+                theme_selector("theme_selector")
                 if on_logout and st.button("Sair", key="logout_button", width="stretch"):
                     on_logout()
 
@@ -202,6 +226,7 @@ def top_navigation(groups: dict[str, list[tuple[str, str]]], user_name: str,
         with profile_column:
             with st.popover("", icon=":material/person:", use_container_width=True):
                 st.caption(user_name)
+                theme_selector("theme_selector_mobile")
                 if on_logout and st.button("Sair", key="mobile_logout_button", width="stretch"):
                     on_logout()
     with st.container(key="bottom_navigation"):

@@ -14,6 +14,7 @@ from services.domain import update_order_status
 from services.stations import resolve_station_name, station_names
 from utils.clock import local_now, local_today
 from utils.session_state import persistent_segmented_control, persistent_toggle
+from utils.theme import app_is_dark
 
 TV_MODE_STYLE = """
 <style>
@@ -324,6 +325,8 @@ def render(session) -> None:
     live_refresh = persistent_toggle("Atualizar automaticamente (8s)", key="kitchen.live_refresh", default=True)
     persistent_toggle("Aviso sonoro de pedido novo", key="kitchen.sound", default=True,
                       help="Toca um sinal quando chega pedido. O navegador só libera o som depois de um clique na página.")
+    if not app_is_dark():
+        persistent_toggle("Manter a cozinha no tema escuro", key="kitchen.dark", default=True)
     if tv_mode:
         st.title("Modo TV · Fila da cozinha")
         st.caption("Acompanhamento ampliado · atualização automática a cada 8 segundos")

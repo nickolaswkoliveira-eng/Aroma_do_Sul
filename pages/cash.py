@@ -154,10 +154,10 @@ def _strip(cells: list[tuple[str, str, str]]) -> None:
 
 def _difference_text(difference: float) -> tuple[str, str]:
     if abs(difference) < 0.005:
-        return "Confere", "#7FD3A0"
+        return "Confere", "var(--ok-text)"
     if difference > 0:
-        return f"Sobra de {currency(difference)}", "#E2B25A"
-    return f"Falta {currency(-difference)}", "#E8826D"
+        return f"Sobra de {currency(difference)}", "var(--warn-text)"
+    return f"Falta {currency(-difference)}", "var(--bad-text)"
 
 
 def _movement_label(item: CashMovement) -> str:

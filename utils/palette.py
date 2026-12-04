@@ -1,3 +1,5 @@
+from utils.theme import is_dark
+
 BACKGROUND = "#F7F4EF"
 SURFACE = "#FFFFFF"
 GREEN_DARK = "#426B50"
@@ -11,5 +13,15 @@ STROKE = "#E5D9CA"
 TEXT_PRIMARY = "#30251D"
 TEXT_SECONDARY = "#75685B"
 
-CHART_COLORS = ["#6FB58A", "#C2A06C", "#E8DCCB"]   # tema noturno: verde-musgo claro, ouro-café, areia
-CHART_SCALE = ["#3F6B52", "#6FB58A", "#A9C98F", "#D8B785", "#F4E9D8"]
+_LIGHT_COLORS = [GREEN_MOSS, COFFEE, "#C2A06C"]
+_LIGHT_SCALE = [GREEN_DARK, GREEN_MOSS, GREEN_HIGHLIGHT, COFFEE, BEIGE_LIGHT]
+_DARK_COLORS = ["#6FB58A", "#C2A06C", BEIGE_LIGHT]
+_DARK_SCALE = ["#3F6B52", "#6FB58A", "#A9C98F", "#D8B785", "#F4E9D8"]
+
+
+def chart_colors() -> list[str]:
+    return _DARK_COLORS if is_dark() else _LIGHT_COLORS
+
+
+def chart_scale() -> list[str]:
+    return _DARK_SCALE if is_dark() else _LIGHT_SCALE

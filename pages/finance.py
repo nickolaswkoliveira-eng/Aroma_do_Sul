@@ -19,7 +19,7 @@ from utils.session_state import (
     persistent_date_input, persistent_number_input, persistent_select_slider,
     persistent_selectbox, persistent_text_input,
 )
-from utils.palette import CHART_COLORS
+from utils.palette import chart_colors
 
 
 def render(session: Session) -> None:
@@ -60,7 +60,7 @@ def render(session: Session) -> None:
                 "Dia": labels,
                 "Receita": [by_day.get(label, 0.0) for label in labels],
             })
-            figure = px.line(frame, x="Dia", y="Receita", markers=True, color_discrete_sequence=CHART_COLORS)
+            figure = px.line(frame, x="Dia", y="Receita", markers=True, color_discrete_sequence=chart_colors())
             figure.update_layout(height=280, margin=dict(l=0, r=0, t=8, b=0), xaxis={"type": "category"})
             apply_chart_theme(figure)
             st.plotly_chart(figure, width="stretch")
@@ -146,7 +146,7 @@ def render(session: Session) -> None:
         if projection:
             frame = pd.DataFrame(projection)
             st.metric("Saldo projetado", currency(float(frame.iloc[-1]["Saldo projetado"])))
-            figure = px.area(frame, x="Data", y="Saldo projetado", color_discrete_sequence=CHART_COLORS)
+            figure = px.area(frame, x="Data", y="Saldo projetado", color_discrete_sequence=chart_colors())
             figure.update_layout(margin=dict(l=0, r=0, t=12, b=0), height=350, xaxis={"type": "category"})
             apply_chart_theme(figure)
             st.plotly_chart(figure, width="stretch")
