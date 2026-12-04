@@ -605,7 +605,8 @@ def _cash_report(session: Session) -> None:
         st.subheader("Turnos")
         st.dataframe([{"Operador": item.operator, "Abertura": date_time(item.opened_at),
                        "Fechamento": date_time(item.closed_at),
-                       "Saldo final": currency(item.closing_balance) if item.closing_balance is not None else "Aberto"}
+                       "Saldo final": currency(item.closing_balance) if item.closing_balance is not None else "Aberto",
+                       "Diferença na gaveta": (f"{item.difference:+.2f}".replace(".", ",") if item.difference is not None else "—")}
                       for item in sessions], width="stretch", hide_index=True)
 
 

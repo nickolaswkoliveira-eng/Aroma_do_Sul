@@ -98,6 +98,12 @@ def _ensure_runtime_schema(target_engine) -> None:
         "pedidos": {"table_number": "INTEGER"},
         "produtos": {"requires_preparation": "BOOLEAN", "station_id": "INTEGER"},
         "itens_pedido": {"requires_preparation": "BOOLEAN DEFAULT TRUE"},
+        "caixa": {
+            "expected_cash": "NUMERIC(12, 2)",
+            "counted_cash": "NUMERIC(12, 2)",
+            "difference": "NUMERIC(12, 2)",
+            "close_notes": "VARCHAR(200) DEFAULT ''",
+        },
     }
     required_indexes = {
         "comandas": {"ix_comandas_table_number": "table_number"},

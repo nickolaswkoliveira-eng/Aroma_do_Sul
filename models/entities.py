@@ -241,6 +241,11 @@ class CashSession(Base):
     opened_at: Mapped[datetime] = mapped_column(DateTime, default=local_now)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     is_open: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    # Conferência no fechamento: dinheiro que deveria estar na gaveta, o contado e a diferença (quebra).
+    expected_cash: Mapped[float | None] = mapped_column(Money, nullable=True)
+    counted_cash: Mapped[float | None] = mapped_column(Money, nullable=True)
+    difference: Mapped[float | None] = mapped_column(Money, nullable=True)
+    close_notes: Mapped[str] = mapped_column(String(200), default="", server_default="")
 
 
 class CashMovement(Base):
