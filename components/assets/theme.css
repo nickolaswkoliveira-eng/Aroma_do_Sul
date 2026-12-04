@@ -341,17 +341,16 @@ div[class*="st-key-top_navigation"] [data-testid="stPopoverBody"] [data-testid="
 .login-hero .login-tagline { color: #E9DCC8; font-size: .9rem; margin-top: .35rem; }
 
 /* Estado vazio */
-.empty-state { display: flex; align-items: center; gap: 1.1rem; background-color: var(--surface); background-repeat: no-repeat; background-position: right 1.2rem center; background-size: 120px;
+.empty-state { display: flex; align-items: center; gap: 1.1rem; background-color: var(--surface);
   border: 1px solid var(--line); border-radius: 14px; padding: 1rem 1.2rem; margin: .6rem 0; }
-.empty-state img { width: 84px; height: 84px; border-radius: 50%; object-fit: cover; border: 2px solid var(--gold); flex: none; }
+.empty-state img { width: 92px; height: 92px; object-fit: contain; flex: none; }
 .empty-state-title { color: var(--espresso); font-size: 1.5rem; line-height: 1.1; }
 .empty-state-text { color: var(--muted); font-size: .92rem; margin-top: .2rem; }
 @media (max-width: 640px) {
   .login-hero { min-height: 240px; }
   .login-logo { width: 72px; height: 72px; }
   .home-hero { padding: 1.2rem 1.1rem; min-height: 130px; }
-  .empty-state { background-size: 0; }
-  .empty-state img { width: 64px; height: 64px; }
+  .empty-state img { width: 68px; height: 68px; }
   div[class*="st-key-top_navigation"] .brand-lockup { font-size: .85rem; letter-spacing: .1em; }
   div[class*="st-key-top_navigation"] .brand-lockup img { width: 38px; height: 38px; }
 }

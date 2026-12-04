@@ -29,11 +29,24 @@ def asset_uri(name: str) -> str:
     return f"data:{MIME_TYPES[path.suffix.lower()]};base64,{encoded}"
 
 
+@st.cache_data(show_spinner=False)
+def _watermark_css() -> str:
+    # Rosa dos ventos bem suave no fundo da página (a imagem já tem a transparência embutida).
+    uri = asset_uri("logo-watermark.png")
+    return (
+        ':root { --wm: url(' + uri + '); }\n'
+        '[data-testid="stAppViewContainer"] { background: var(--wm) no-repeat right 3vw bottom 4vh / '
+        'min(38vw, 520px) fixed, var(--canvas); }\n'
+        '@media (max-width: 900px) { [data-testid="stAppViewContainer"] { background: var(--wm) '
+        'no-repeat center 70% / min(80vw, 340px) fixed, var(--canvas); } }'
+    )
+
+
 def configure_page() -> None:
     from PIL import Image
 
     st.set_page_config(page_title=APP_NAME, page_icon=Image.open(ASSETS / "logo-mark.png"), layout="wide")
-    st.markdown(f"<style>{FONT_IMPORT}\n{_theme_css()}</style>", unsafe_allow_html=True)
+    st.markdown(f"<style>{FONT_IMPORT}\n{_theme_css()}\n{_watermark_css()}</style>", unsafe_allow_html=True)
 
 
 def brand_lockup() -> None:
@@ -60,10 +73,10 @@ def login_logo() -> None:
 
 
 def empty_state(title: str, message: str = "") -> None:
-    """Estado vazio acolhedor (foto + marca d'água da rosa dos ventos) para telas sem pendências."""
+    """Estado vazio acolhedor (logo da casa ao lado da mensagem) para telas sem pendências."""
     st.markdown(
-        f'<div class="empty-state" style="background-image:url({asset_uri("logo-ink.png")})">'
-        f'<img src="{asset_uri("foto-vazio.jpg")}" alt="">'
+        '<div class="empty-state">'
+        f'<img src="{asset_uri("logo-ink.png")}" alt="">'
         f'<div><div class="empty-state-title">{escape(title)}</div>'
         f'<div class="empty-state-text">{escape(message)}</div></div></div>',
         unsafe_allow_html=True,
