@@ -844,6 +844,54 @@ def cash_balance(session: Session, cash: CashSession) -> float:
     return money_float(balance)
 
 
+CASH_SALE_METHODS = ("Dinheiro", "Pix", "Crédito", "Débito")
+CASH_METHODS = (*CASH_SALE_METHODS, "Despesa", "Sangria", "Suprimento")
+# O que mexe no dinheiro físico da gaveta: vendas em dinheiro e suprimento entram; sangria, despesa e saída em dinheiro saem.
+DRAWER_IN = ("Dinheiro", "Suprimento")
+DRAWER_OUT = ("Dinheiro", "Sangria", "Despesa")
+
+
+def _drawer_cash(opening: Decimal, rows: list[tuple[str, str, float]]) -> Decimal:
+    total = opening
+    for movement_type, method, amount in rows:
+        if movement_type == "Entrada" and method in DRAWER_IN:
+            total += money(amount)
+        elif movement_type == "Saída" and method in DRAWER_OUT:
+            total -= money(amount)
+    return total
+
+
+def cash_summary(session: Session, cash: CashSession) -> dict:
+    """Resumo do turno: vendas por forma, sangrias, despesas e o dinheiro que deveria estar na gaveta."""
+    rows = [(row.movement_type, row.method, row.amount) for row in session.scalars(
+        select(CashMovement).where(CashMovement.cash_session_id == cash.id))]
+    sales = {method: Decimal("0.00") for method in CASH_SALE_METHODS}
+    counts = {method: 0 for method in CASH_SALE_METHODS}
+    supplements = sangrias = expenses = Decimal("0.00")
+    for movement_type, method, amount in rows:
+        value = money(amount)
+        if movement_type == "Entrada" and method in sales:
+            sales[method] += value
+            counts[method] += 1
+        elif movement_type == "Entrada" and method == "Suprimento":
+            supplements += value
+        elif movement_type == "Saída" and method == "Sangria":
+            sangrias += value
+        elif movement_type == "Saída" and method == "Despesa":
+            expenses += value
+    return {
+        "opening": money_float(cash.opening_balance),
+        "sales": {method: money_float(value) for method, value in sales.items()},
+        "sales_count": counts,
+        "sales_total": money_float(sum(sales.values(), Decimal("0.00"))),
+        "supplements": money_float(supplements),
+        "sangrias": money_float(sangrias),
+        "expenses": money_float(expenses),
+        "expected_cash": money_float(_drawer_cash(money(cash.opening_balance), rows)),
+        "movements": len(rows),
+    }
+
+
 @_track_demo_mutations
 def add_cash_movement(session: Session, cash: CashSession, movement_type: str, method: str,
                       amount: float, description: str = "",
@@ -858,11 +906,19 @@ def add_cash_movement(session: Session, cash: CashSession, movement_type: str, m
         raise ValueError("Não é possível movimentar um caixa fechado.")
     if movement_type not in ("Entrada", "Saída"):
         raise ValueError("Tipo de movimento de caixa inválido.")
-    if method not in ("Dinheiro", "Pix", "Crédito", "Débito", "Despesa", "Sangria"):
+    if method not in CASH_METHODS:
         raise ValueError("Forma de movimento de caixa inválida.")
     if amount <= 0:
         raise ValueError("O valor deve ser maior que zero.")
+    if (method == "Suprimento" and movement_type != "Entrada") or (
+            method in ("Sangria", "Despesa") and movement_type != "Saída"):
+        raise ValueError("Suprimento é uma entrada; sangria e despesa são saídas.")
     amount = money_float(amount)
+    if movement_type == "Saída" and method in DRAWER_OUT:
+        available = cash_summary(session, locked_cash)["expected_cash"]
+        if amount > available + 0.005:
+            raise ValueError(f"Só há R$ {available:.2f} em dinheiro na gaveta. "
+                             "Registre um suprimento antes ou reduza o valor.")
     session.add(CashMovement(cash_session_id=locked_cash.id, movement_type=movement_type,
                              method=method, amount=amount, description=description))
     audit(session, f"Movimento de caixa: {movement_type}", f"{method} R$ {amount:.2f} | {description}", responsible)
@@ -870,7 +926,8 @@ def add_cash_movement(session: Session, cash: CashSession, movement_type: str, m
 
 
 @_track_demo_mutations
-def close_cash(session: Session, cash: CashSession) -> float:
+def close_cash(session: Session, cash: CashSession, counted_cash: float | None = None, notes: str = "") -> float:
+    """Fecha o turno. Com `counted_cash` (dinheiro contado na gaveta) grava a diferença para o esperado (quebra)."""
     locked_cash_query = select(CashSession).where(CashSession.id == cash.id)
     if _is_postgres(session):
         locked_cash_query = locked_cash_query.with_for_update()
@@ -884,11 +941,23 @@ def close_cash(session: Session, cash: CashSession) -> float:
         CashSession.is_open.is_(True),
     ).limit(1)) is not None:
         raise ValueError("Existe outro caixa aberto. Fechamentos simultâneos são inválidos.")
+    if counted_cash is not None and (isinstance(counted_cash, bool) or counted_cash < 0):
+        raise ValueError("O dinheiro contado não pode ser negativo.")
     balance = cash_balance(session, locked_cash)
+    expected = cash_summary(session, locked_cash)["expected_cash"]
     locked_cash.closing_balance = balance
+    locked_cash.expected_cash = expected
+    detail = f"Saldo final R$ {balance:.2f}"
+    if counted_cash is not None:
+        counted = money_float(counted_cash)
+        locked_cash.counted_cash = counted
+        locked_cash.difference = money_float(money(counted) - money(expected))
+        locked_cash.close_notes = (notes or "").strip()[:200]
+        detail += (f" | gaveta esperada R$ {expected:.2f}, contada R$ {counted:.2f}, "
+                   f"diferença R$ {locked_cash.difference:+.2f}" + (f" | {locked_cash.close_notes}" if locked_cash.close_notes else ""))
     locked_cash.closed_at = local_now()
     locked_cash.is_open = False
-    audit(session, "Fechamento de caixa", f"Saldo final R$ {balance:.2f}", locked_cash.operator)
+    audit(session, "Fechamento de caixa", detail, locked_cash.operator)
     session.commit()
     return balance
 
