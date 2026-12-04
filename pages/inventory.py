@@ -202,9 +202,9 @@ def _render_product_registration(session: Session, categories: list[Category], r
         if kind == KIND_PREPARED:
             persist_value("inventory.recipe.product", product.id)
             st.session_state["inventory.recipe.product"] = product.id
-            flash(f"{name} cadastrado. Agora monte os ingredientes na aba Ficha técnica.", "📝")
+            flash(f"{name} cadastrado. Agora monte os ingredientes na aba Ficha técnica.", ":material/edit_note:")
         else:
-            flash(f"{name} cadastrado.", "✅")
+            flash(f"{name} cadastrado.", ":material/check_circle:")
         st.rerun()
 
 
@@ -276,7 +276,7 @@ def _render_product_edit(session: Session, categories: list[Category], responsib
                       responsible)
             audit(session, "Produto atualizado", f"{product.code} · {product.name}", responsible)
             session.commit()
-            flash("Produto atualizado.", "✅")
+            flash("Produto atualizado.", ":material/check_circle:")
             st.rerun()
 
 
@@ -356,7 +356,7 @@ def _render_addons_tab(session: Session) -> None:
                         audit(session, "Preço de adicional alterado",
                               f"{addon.name}: {previous:.2f} → {new_price:.2f}", responsible)
                     session.commit()
-                    flash("Adicional atualizado. Pedidos já feitos mantêm o preço da época.", "✅")
+                    flash("Adicional atualizado. Pedidos já feitos mantêm o preço da época.", ":material/check_circle:")
                     st.rerun()
 
 
@@ -401,7 +401,7 @@ def _render_purchases_tab(session: Session) -> None:
             result = register_purchase(session, product.id, bought, unit_cost, supplier, due_date, responsible)
             st.session_state["inventory.purchase.nonce"] = nonce + 1
             flash(f"Compra de {currency(result['total'])} registrada. Custo médio de {product.name}: "
-                  f"{currency(result['previous_cost'])} → {currency(result['new_cost'])}.", "🧾")
+                  f"{currency(result['previous_cost'])} → {currency(result['new_cost'])}.", ":material/receipt_long:")
             st.rerun()
         except ValueError as error:
             st.error(str(error))
@@ -530,7 +530,7 @@ def render(session: Session) -> None:
                 try:
                     move_stock(session, product.id, movement_type, amount, reason,
                                st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"))
-                    flash("Movimentação registrada e auditada.", "📦")
+                    flash("Movimentação registrada e auditada.", ":material/inventory_2:")
                     st.rerun()
                 except ValueError as error:
                     st.error(str(error))

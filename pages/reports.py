@@ -22,13 +22,13 @@ from utils.session_state import persistent_date_input, persistent_segmented_cont
 
 REPORTS = ["Vendas", "Produtos", "Horários", "Caixa", "Estoque", "Financeiro", "DRE"]
 REPORT_INFO = {
-    "Vendas": ("📊", "Faturamento, ticket médio, formas de pagamento e comandas fechadas."),
-    "Produtos": ("☕", "Ranking, margem, classificação ABC e participação nas vendas."),
-    "Horários": ("🕒", "Mapa de calor de pedidos por dia da semana e hora."),
-    "Caixa": ("🧾", "Turnos, entradas e saídas registrados."),
-    "Estoque": ("📦", "Posição, consumo médio, cobertura e sugestão de compra."),
-    "Financeiro": ("💰", "Contas a pagar, recebíveis e vencimentos."),
-    "DRE": ("📈", "Resultado do período com comparação ao período anterior."),
+    "Vendas": (":material/bar_chart:", "Faturamento, ticket médio, formas de pagamento e comandas fechadas."),
+    "Produtos": (":material/coffee:", "Ranking, margem, classificação ABC e participação nas vendas."),
+    "Horários": (":material/schedule:", "Mapa de calor de pedidos por dia da semana e hora."),
+    "Caixa": (":material/receipt_long:", "Turnos, entradas e saídas registrados."),
+    "Estoque": (":material/inventory_2:", "Posição, consumo médio, cobertura e sugestão de compra."),
+    "Financeiro": (":material/account_balance_wallet:", "Contas a pagar, recebíveis e vencimentos."),
+    "DRE": (":material/monitoring:", "Resultado do período com comparação ao período anterior."),
 }
 PERIODS = ["Dia", "Semana", "Mês", "Ano", "Personalizado"]
 STATUS_BADGE = {"Zerado": "⛔ Zerado", "Crítico": "🔴 Crítico", "Atenção": "🟡 Atenção", "Adequado": "🟢 Adequado"}

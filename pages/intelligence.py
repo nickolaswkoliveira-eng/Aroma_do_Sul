@@ -4,12 +4,13 @@ from html import escape
 import streamlit as st
 from sqlalchemy.orm import Session
 
+from components.icons import svg_icon
 from components.layout import section_heading
 from services.insights import CATEGORIES, CRITICAL, INFO, OPPORTUNITY, WARNING, Insight, collect_insights
 from utils.clock import local_today
 from utils.session_state import persistent_segmented_control
 
-CATEGORY_ICONS = {"Estoque": "📦", "Vendas": "📈", "Financeiro": "💰", "Operação": "⚙️"}
+CATEGORY_ICONS = {"Estoque": svg_icon("package"), "Vendas": svg_icon("trending-up"), "Financeiro": svg_icon("wallet"), "Operação": svg_icon("sliders")}
 SEVERITY_STYLE = {CRITICAL: ("critical", "🔴"), WARNING: ("warning", "🟡"), OPPORTUNITY: ("opportunity", "💡"),
                   INFO: ("info", "ℹ️")}
 DISMISS_DAYS = 7

@@ -144,8 +144,8 @@ def _render_payment_panel(session: Session, comanda: Comanda, balance: dict[str,
 
 def _render_checkout(session: Session, comanda: Comanda, balance: dict[str, float], blocked: bool) -> None:
     in_progress = balance["paid"] > 0 or balance["discount"] > 0
-    title = f"💳 Receber pagamento · Falta {currency(balance['remaining'])}"
-    with st.expander(title, expanded=in_progress):
+    title = f"Receber pagamento · Falta {currency(balance['remaining'])}"
+    with st.expander(title, icon=":material/credit_card:", expanded=in_progress):
         _summary_strip(balance)
         _render_discount_panel(session, comanda, balance)
         st.divider()
@@ -352,7 +352,7 @@ def render(
                     for message in errors:
                         st.error(message)
                     if closed:
-                        flash("Comandas fechadas: " + ", ".join(f"#{comanda_id}" for comanda_id in closed), "🧾")
+                        flash("Comandas fechadas: " + ", ".join(f"#{comanda_id}" for comanda_id in closed), ":material/receipt_long:")
                         if not errors:
                             st.rerun()
 

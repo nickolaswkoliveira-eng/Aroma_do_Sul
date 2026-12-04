@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 import streamlit as st
 
+from components.charts import meter_html, sparkline_svg
 from components.layout import asset_uri, section_heading
 from models.entities import CashMovement, CashSession, Order, OrderItem, Payable, Product, Stock
 from services.domain import cash_balance, cash_summary, cmv_for_period, purchase_recommendations, stock_level
@@ -58,11 +59,14 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
     today = local_today()
     # (rótulo, valor, ajuda, texto do botão, destino, em alerta?) — cada indicador é também o atalho do módulo.
     summary = []
+    extras: dict[str, str] = {}
     if "Visão geral" in available_pages or "Relatórios" in available_pages:
         revenue = _sales_total_for_day(session, today)
         destination = "Visão geral" if "Visão geral" in available_pages else "Relatórios"
         summary.append(("Vendas hoje", currency(revenue), "Total recebido no caixa por comandas",
                         "Ver indicadores", destination, False))
+        week = [_sales_total_for_day(session, today - timedelta(days=offset)) for offset in range(6, 0, -1)] + [revenue]
+        extras["Vendas hoje"] = sparkline_svg(week, "sales", "últimos 7 dias")
     active_orders = session.scalar(select(func.count(Order.id)).where(
         Order.status.in_(("Recebido", "Em preparo")))) or 0
     order_targets = [page for page in ("Cozinha", "Pedidos") if page in available_pages]
@@ -81,6 +85,8 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
                        for quantity, minimum in stock_rows)
         summary.append(("Estoque crítico", str(critical), "Itens zerados ou até 20% do mínimo",
                         "Ver estoque", "Estoque", critical > 0))
+        if stock_rows:
+            extras["Estoque crítico"] = meter_html(critical / len(stock_rows), "alert" if critical else "ok")
         stock_recommendations = [item for item in purchase_recommendations(session)
                                  if item["needs_action"]]
     if summary:
@@ -91,6 +97,8 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
                 with column:
                     with st.container(key=f"kpi_{'alert' if alert else 'ok'}_{destination.replace(' ', '_')}"):
                         st.metric(label, value, help=help_text)
+                        if label in extras:
+                            st.markdown(extras[label], unsafe_allow_html=True)
                         st.button(button_label, key=f"home_kpi_{destination}", width="stretch",
                                   on_click=on_navigate, args=(destination,))
 
@@ -193,14 +201,14 @@ def render(session: Session) -> None:
     st.subheader("Atenção hoje")
     attention_items = []
     if attention:
-        attention_items.append(("⚠", f"{attention} produto(s) em atenção no estoque."))
+        attention_items.append((":material/warning:", f"{attention} produto(s) em atenção no estoque."))
     if slow_orders:
-        attention_items.append(("⏱", f"{len(slow_orders)} pedido(s) ultrapassaram 150% do tempo médio de produção."))
+        attention_items.append((":material/timer:", f"{len(slow_orders)} pedido(s) ultrapassaram 150% do tempo médio de produção."))
     if due_soon:
-        attention_items.append(("🧾", f"{due_soon} conta(s) vencida(s) ou com vencimento nos próximos 7 dias."))
+        attention_items.append((":material/receipt_long:", f"{due_soon} conta(s) vencida(s) ou com vencimento nos próximos 7 dias."))
     if month_metrics["revenue"] and month_metrics["ratio"] > .35:
-        attention_items.append(("⚠", f"CMV mensal em {month_metrics['ratio']:.0%}, acima da referência de 35%. Revise custos e perdas."))
+        attention_items.append((":material/warning:", f"CMV mensal em {month_metrics['ratio']:.0%}, acima da referência de 35%. Revise custos e perdas."))
     if not attention_items:
-        attention_items.append(("✅", "Nenhum alerta adicional no momento."))
+        attention_items.append((":material/check_circle:", "Nenhum alerta adicional no momento."))
     for icon, message in attention_items:
         st.markdown(f"{icon} {message}")

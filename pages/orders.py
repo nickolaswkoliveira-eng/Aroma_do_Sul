@@ -111,7 +111,7 @@ def _render_cart_line(key: str, product: Product, item: dict, quick_mode: bool,
                 format_func=lambda value: f"{addons_by_id[value].name} (+{currency(addons_by_id[value].price)})",
             )
             st.caption("Valem para todas as unidades desta linha.")
-    with note_column.popover(f"📝 {item['notes']}" if item.get("notes") else "📝 Observação", use_container_width=True):
+    with note_column.popover(item["notes"] if item.get("notes") else "Observação", icon=":material/edit_note:", use_container_width=True):
         item["notes"] = st.text_input("Observação do item", value=item.get("notes", ""),
                                       key=f"orders.cart_note.{key}", placeholder="Ex.: sem açúcar")
 
@@ -203,7 +203,7 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
     if quick_mode:
         st.session_state["orders.auto_print"] = False
     else:
-        with st.expander("🖨️ Impressão da cozinha (80 mm)"):
+        with st.expander("Impressão da cozinha (80 mm)", icon=":material/print:"):
             st.toggle("Imprimir automaticamente ao finalizar", value=True, key="orders.auto_print")
             last_ticket = st.session_state.get("orders.last_ticket")
             if last_ticket and st.button("Reimprimir último pedido", key="orders.reprint"):
@@ -353,7 +353,7 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                                              key=f"add_{product.id}", width="stretch", type="primary" if in_cart else "secondary",
                                              disabled=not cash_open):
                                     _add_to_cart(product.id)
-                                    st.toast(f"{product.name} adicionado", icon="🛒")
+                                    st.toast(f"{product.name} adicionado", icon=":material/shopping_cart:")
         if page_count > 1:
             previous, page_label, next_button = st.columns([1, 2, 1])
             if previous.button("←", help="Produtos anteriores", disabled=catalog_page <= 1, key="orders.catalog.previous"):

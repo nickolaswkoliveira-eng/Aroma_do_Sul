@@ -75,3 +75,34 @@ def apply_chart_theme(figure: Figure, single_point: bool = False) -> Figure:
     else:
         figure.update_traces(marker={"size": 8}, selector={"type": "scatter"})
     return figure
+
+
+def sparkline_svg(values: list[float], uid: str, label: str = "") -> str:
+    """Mini-gráfico de linha em SVG (área em degradê + ponto pulsante no último valor), sem dependências."""
+    if len(values) < 2 or not any(values):
+        return ""
+    width, height, pad = 120.0, 36.0, 4.0
+    low, high = min(values), max(values)
+    span = (high - low) or 1.0
+    step = width / (len(values) - 1)
+    points = [(index * step, height - pad - (value - low) / span * (height - 2 * pad)) for index, value in enumerate(values)]
+    line = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
+    area = f"0,{height:.0f} {line} {width:.0f},{height:.0f}"
+    last_y = points[-1][1] / height * 100
+    caption = f'<span class="kpi-spark-label">{label}</span>' if label else ""
+    return (
+        '<div class="kpi-spark">'
+        f'<svg viewBox="0 0 {width:.0f} {height:.0f}" preserveAspectRatio="none" aria-hidden="true">'
+        f'<defs><linearGradient id="sp-{uid}" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="#C2A06C" stop-opacity=".55"/><stop offset="1" stop-color="#C2A06C" stop-opacity="0"/>'
+        f'</linearGradient></defs><polygon points="{area}" fill="url(#sp-{uid})"/>'
+        f'<polyline class="kpi-spark-line" points="{line}" pathLength="1" fill="none" stroke="#C2A06C" stroke-width="2" '
+        'stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>'
+        f'<span class="kpi-spark-dot" style="top:{last_y:.1f}%"></span>{caption}</div>'
+    )
+
+
+def meter_html(fraction: float, tone: str = "warn") -> str:
+    """Barra de progresso fina e animada (fração de 0 a 1)."""
+    percent = max(0.0, min(1.0, fraction)) * 100
+    return f'<div class="kpi-meter kpi-meter--{tone}"><span style="--p:{percent:.0f}%"></span></div>'

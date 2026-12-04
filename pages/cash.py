@@ -114,7 +114,7 @@ def _render_own_consumption(session: Session) -> None:
                 session, options[label], int(quantity), consumed_by,
                 responsible=st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
             )
-            flash(f"Consumo registrado. Perda de {currency(cost)}.", "📝")
+            flash(f"Consumo registrado. Perda de {currency(cost)}.", ":material/edit_note:")
             st.rerun()
         except ValueError as error:
             st.error(str(error))
@@ -203,7 +203,7 @@ def _render_closed(session: Session) -> None:
     if st.button("Abrir caixa", type="primary", key="cash.open_button"):
         try:
             open_cash(session, opening, operator)
-            flash("Caixa aberto.", "💰")
+            flash("Caixa aberto.", ":material/payments:")
             st.rerun()
         except ValueError as error:
             st.error(str(error))
@@ -257,7 +257,7 @@ def _render_movement_form(session: Session, cash: CashSession) -> None:
             try:
                 add_cash_movement(session, cash, movement_type, method, amount, description.strip(), _acting_user())
                 st.session_state["cash.form_nonce"] = nonce + 1
-                flash(f"{kind} de {currency(amount)} registrada.", "✅")
+                flash(f"{kind} de {currency(amount)} registrada.", ":material/check_circle:")
                 st.rerun()
             except ValueError as error:
                 st.error(str(error))
@@ -265,7 +265,7 @@ def _render_movement_form(session: Session, cash: CashSession) -> None:
 
 def _render_close_section(session: Session, cash: CashSession, summary: dict, balance: float) -> None:
     open_comandas = session.scalar(select(func.count(Comanda.id)).where(Comanda.status == "Aberta")) or 0
-    with st.expander("🔒 Fechar caixa", expanded=False):
+    with st.expander("Fechar caixa", icon=":material/lock:", expanded=False):
         expected = summary["expected_cash"]
         st.markdown(f"Dinheiro esperado na gaveta: **{currency(expected)}**")
         st.caption(
@@ -287,7 +287,7 @@ def _render_close_section(session: Session, cash: CashSession, summary: dict, ba
         def _close_current_cash() -> None:
             final = close_cash(session, cash, float(counted), notes)
             st.session_state["cash.last_closed_id"] = cash.id
-            flash(f"Caixa fechado. Gaveta: {_difference_text(difference)[0].lower()}.", "🔒")
+            flash(f"Caixa fechado. Gaveta: {_difference_text(difference)[0].lower()}.", ":material/lock:")
 
         if st.button("Fechar caixa", type="primary", key="cash.close_button", disabled=counted is None):
             confirm_action(

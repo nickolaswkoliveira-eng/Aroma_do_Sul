@@ -20,19 +20,19 @@ class Module:
 
 
 MODULES: dict[str, Module] = {
-    "Pedidos": Module(orders.render, "orders", "🛒", "Registre pedidos, clientes e observações.", ("orders:create",)),
-    "Comandas": Module(commands.render, "orders", "🧾", "Acompanhe contas abertas e receba no caixa.",
+    "Pedidos": Module(orders.render, "orders", ":material/shopping_cart:", "Registre pedidos, clientes e observações.", ("orders:create",)),
+    "Comandas": Module(commands.render, "orders", ":material/receipt_long:", "Acompanhe contas abertas e receba no caixa.",
                        ("orders:create", "cash")),
-    "Cozinha": Module(kitchen.render, "kitchen:view", "👨‍🍳", "Acompanhe preparo e andamento em tempo real."),
-    "Estoque": Module(inventory.render, "inventory", "📦", "Produtos, insumos e fichas técnicas."),
-    "Caixa": Module(cash.render, "cash", "💰", "Abertura, movimentos e fechamento do turno."),
-    "Relatórios": Module(reports.render, "reports", "📊", "Vendas, produtos, DRE e fluxo de caixa."),
-    "Central de Inteligência": Module(intelligence.render, "intelligence", "🧠", "Insights automáticos sobre a operação."),
-    "Configurações": Module(settings.render, "settings", "⚙️", "Ambiente, módulos e preferências."),
+    "Cozinha": Module(kitchen.render, "kitchen:view", ":material/restaurant:", "Acompanhe preparo e andamento em tempo real."),
+    "Estoque": Module(inventory.render, "inventory", ":material/inventory_2:", "Produtos, insumos e fichas técnicas."),
+    "Caixa": Module(cash.render, "cash", ":material/payments:", "Abertura, movimentos e fechamento do turno."),
+    "Relatórios": Module(reports.render, "reports", ":material/bar_chart:", "Vendas, produtos, DRE e fluxo de caixa."),
+    "Central de Inteligência": Module(intelligence.render, "intelligence", ":material/psychology:", "Insights automáticos sobre a operação."),
+    "Configurações": Module(settings.render, "settings", ":material/settings:", "Ambiente, módulos e preferências."),
 }
-FINANCE_MODULE = Module(finance.render, "finance", "💳", "Contas, compromissos e projeções financeiras.")
-USERS_MODULE = Module(users.render, "*", "👤", "Usuários, perfis e permissões.")
-OVERVIEW_MODULE = Module(dashboard.render, "reports", "📈", "Indicadores gerenciais do negócio.")
+FINANCE_MODULE = Module(finance.render, "finance", ":material/account_balance_wallet:", "Contas, compromissos e projeções financeiras.")
+USERS_MODULE = Module(users.render, "*", ":material/person:", "Usuários, perfis e permissões.")
+OVERVIEW_MODULE = Module(dashboard.render, "reports", ":material/monitoring:", "Indicadores gerenciais do negócio.")
 
 
 def enabled_modules(*, intelligence_on: bool, finance_on: bool, users_on: bool) -> dict[str, Module]:

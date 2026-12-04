@@ -76,7 +76,8 @@ def _login(session):
         with hero_column:
             login_hero()
         with form_column:
-            return _login_form(session, login_slot)
+            with st.container(key="login_card"):
+                return _login_form(session, login_slot)
     return False
 
 
@@ -154,7 +155,7 @@ def main() -> None:
         return
     try:
         if MODO_DEMONSTRACAO:
-            st.warning("AMBIENTE DE DEMONSTRAÇÃO · Os dados são isolados em banco separado.", icon="🧪")
+            st.warning("AMBIENTE DE DEMONSTRAÇÃO · Os dados são isolados em banco separado.", icon=":material/science:")
         current_user = None
         if not MODO_HOMOLOGACAO:
             user_id = st.session_state.get("user_id")

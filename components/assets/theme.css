@@ -368,3 +368,226 @@ div[class*="st-key-top_navigation_mobile"] [data-testid="stColumn"]:last-child {
 @media (max-width: 640px) {
   div[class*="st-key-home_actions"] [data-testid="stColumn"] { flex: 1 1 100% !important; min-width: 100% !important; }
 }
+/* ================= Refinamento visual v2 ================= */
+:root { --link: #8A5A2B; --honey: #F3E3C3; --olive: #5B6B3A; --radius: 14px;
+  --shadow-1: 0 1px 2px rgba(48,37,29,.06); --shadow-2: 0 4px 14px rgba(48,37,29,.09); --shadow-3: 0 14px 34px rgba(48,37,29,.16); }
+/* Cores frias saem; tudo na familia quente da marca */
+a { color: var(--link); }
+[data-testid="stAlert"] [data-testid="stAlertContainer"] { background-color: #F1ECE4 !important; border: 1px solid #C9B8A3; }
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] a { color: var(--link) !important; text-decoration: underline; }
+.kcard-ready { background: #F1ECE4; color: #5C4330; border: 1px solid #C9B8A3; }
+/* Numeros alinhados e cartoes em camadas */
+.panel, [class*="st-key-kpi_"], .insight-card, .product-card, [class*="st-key-module_card_"] { border-radius: var(--radius); box-shadow: var(--shadow-1); }
+.panel-value, .panel-value--hero, .insight-value, .tmap-n, .tmap-m { font-variant-numeric: tabular-nums; }
+.panel-value--hero { font-family: var(--serif); font-weight: 700; }
+.panel-trend::before { content: "\25B2  "; font-size: .7em; }
+.panel-trend--down::before { content: "\25BC  "; }
+input:focus, textarea:focus { box-shadow: 0 0 0 3px rgba(194,160,108,.35) !important; }
+div[data-testid="stForm"] { border-radius: var(--radius); box-shadow: var(--shadow-2); }
+div.stButton > button[kind="primary"], div[data-testid="stFormSubmitButton"] > button[kind="primary"] { box-shadow: inset 0 -2px 0 var(--gold); }
+/* Login: foto quente */
+.login-hero { filter: sepia(.14) saturate(1.05); border-radius: var(--radius); box-shadow: var(--shadow-3); }
+.login-hero .login-tagline { font: italic 600 1.1rem/1.3 var(--serif); color: var(--gold); }
+/* Mapa de mesas: status por faixa superior + icone + texto */
+.tmap-card { border-left-width: 1px; border-top: 5px solid var(--st, #B9AFA3); border-radius: var(--radius); min-height: 6.4rem; box-shadow: var(--shadow-1); }
+.tmap-n { font: 700 1.7rem/1.05 var(--serif); }
+.tmap-s { font-size: .9rem; text-transform: uppercase; letter-spacing: .04em; }
+.tmap-s::before { margin-right: .35rem; font-weight: 800; }
+.tmap-livre { --st: #B9AFA3; border-left-color: var(--line); background: #FBF9F6; }
+.tmap-preparando { --st: #C28A2B; border-left-color: var(--line); background: #FFF1D1; }
+.tmap-servir { --st: #2F7D4A; border-left-color: var(--line); background: #DDF1E3; box-shadow: 0 0 0 2px rgba(47,125,74,.25); animation: aroma-pulse 1.8s ease-in-out infinite; }
+.tmap-consumindo { --st: #76583F; border-left-color: var(--line); background: #F1E6D7; }
+.tmap-pode-fechar { --st: #A8432F; border-left-color: var(--line); background: #FADFD8; }
+.tmap-livre .tmap-s::before { content: "\25CB"; }
+.tmap-preparando .tmap-s::before { content: "\25D4"; }
+.tmap-servir .tmap-s::before { content: "\2714"; }
+.tmap-consumindo .tmap-s::before { content: "\2615"; }
+.tmap-pode-fechar .tmap-s::before { content: "\25C6"; }
+@keyframes aroma-pulse { 50% { box-shadow: 0 0 0 6px rgba(47,125,74,.18); } }
+/* Cozinha: leitura a 1-2 m */
+.kcard-id { font-size: 1.8rem; }
+.kcard-table { font-size: 1.25rem; }
+.kcard-qty, .kcard-name { font-size: 1.25rem; }
+.kcard-age { font-size: 1rem; }
+.kcard-station { font-size: .82rem; }
+.kcard-foot { font-size: .85rem; }
+.kcard-note { background: #FFF3D7; border: 2px solid #D9A441; font-size: .95rem; }
+.kcard-note::before { content: "\26A0  "; }
+div[class*="st-key-kitchen_order_"] { border-radius: var(--radius); box-shadow: var(--shadow-1); }
+div[class*="st-key-kitchen_order_"][class*="_late_"] { box-shadow: 0 0 0 2px rgba(179,64,47,.35); animation: aroma-pulse-red 2.2s ease-in-out infinite; }
+div[class*="st-key-kitchen_order_"][class*="_late_"]::before { content: "ATRASADO"; display: inline-block; background: #B3402F; color: #fff; font-size: .7rem; font-weight: 800; letter-spacing: .08em; border-radius: 6px; padding: .1rem .5rem; margin-bottom: .35rem; }
+@keyframes aroma-pulse-red { 50% { box-shadow: 0 0 0 6px rgba(179,64,47,.16); } }
+@media (prefers-reduced-motion: reduce) { .tmap-servir, div[class*="st-key-kitchen_order_"][class*="_late_"] { animation: none !important; } }
+/* Icones SVG inline (cozinha / inteligencia) */
+.ico { flex: none; }
+.kcard-customer .ico, .kcard-note .ico, .insight-tag .ico, .insight-badge .ico { opacity: .85; margin-right: .15rem; }
+.kcard-id .ico { color: var(--accent); margin-right: .25rem; }
+
+/* ================= Atmosfera e movimento v3 ================= */
+:root {
+  --spring: cubic-bezier(.34,1.56,.64,1); --out: cubic-bezier(.22,1,.36,1);
+  --light-amber: radial-gradient(900px 520px at 6% -8%, rgba(194,160,108,.24), transparent 60%);
+  --light-umber: radial-gradient(760px 520px at 100% 0%, rgba(118,88,63,.10), transparent 55%);
+  --lift-rest: 0 1px 1px rgba(48,37,29,.04), 0 3px 8px rgba(48,37,29,.05), 0 10px 22px rgba(48,37,29,.05);
+  --lift: 0 1px 1px rgba(48,37,29,.05), 0 4px 8px rgba(48,37,29,.05), 0 12px 24px rgba(48,37,29,.07), 0 28px 56px rgba(48,37,29,.08);
+}
+/* Entrada suave da pagina (so opacidade, para nao quebrar elementos fixos) */
+[data-testid="stMainBlockContainer"] { animation: aroma-page .35s var(--out) both; }
+@keyframes aroma-page { from { opacity: 0; } to { opacity: 1; } }
+[data-testid="stColumn"]:nth-child(2) :is(.panel, .insight-card, .product-card) { animation-delay: .05s; }
+[data-testid="stColumn"]:nth-child(3) :is(.panel, .insight-card, .product-card) { animation-delay: .10s; }
+[data-testid="stColumn"]:nth-child(4) :is(.panel, .insight-card, .product-card) { animation-delay: .15s; }
+[data-testid="stColumn"]:nth-child(n+5) :is(.panel, .insight-card, .product-card) { animation-delay: .20s; }
+
+/* Cartoes: papel quente com luz na borda superior e sombra em camadas */
+.panel, div[class*="st-key-kpi_"], .insight-card, .product-card, div[class*="st-key-module_card_"], .empty-state {
+  background: linear-gradient(180deg, #FFFFFF 0%, #FDFAF5 100%);
+  border-color: rgba(229,217,202,.95); box-shadow: inset 0 1px 0 #FFF, var(--lift-rest);
+  transition: transform .3s var(--out), box-shadow .3s var(--out), border-color .2s ease;
+}
+.panel:hover, div[class*="st-key-kpi_"]:hover, .insight-card:hover, .product-card:hover, div[class*="st-key-module_card_"]:hover {
+  transform: translateY(-3px); box-shadow: inset 0 1px 0 #FFF, var(--lift); border-color: rgba(194,160,108,.75);
+}
+.insight-card--critical { background: linear-gradient(180deg, #FFF9F7, #FFF3F0); }
+.insight-card--warning { background: linear-gradient(180deg, #FFFDF7, #FFF8E8); }
+.insight-card--opportunity { background: linear-gradient(180deg, #F8FCF9, #EEF7F1); }
+.panel-value--hero { background: linear-gradient(180deg, var(--espresso), #7A5A40); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+
+/* Navegacao em vidro fosco, com filete de luz */
+div[class*="st-key-top_navigation"] {
+  background: linear-gradient(180deg, rgba(86,62,46,.94), rgba(48,37,29,.92));
+  backdrop-filter: blur(14px) saturate(1.3); -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  border: 1px solid rgba(244,233,216,.12); box-shadow: inset 0 1px 0 rgba(255,255,255,.10), var(--lift);
+}
+div[class*="st-key-top_navigation"] div.stButton > button { transition: background-color .2s ease, color .2s ease; }
+div[class*="st-key-top_navigation"] div[class*="st-key-nav_active_"] div.stButton > button:not([kind="primary"]),
+div[class*="st-key-top_navigation"] div[class*="st-key-nav_more_active"] [data-testid="stPopoverButton"] {
+  background: linear-gradient(180deg, rgba(194,160,108,.30), rgba(194,160,108,.12)) !important;
+  box-shadow: inset 0 -3px 0 var(--gold), inset 0 1px 0 rgba(255,255,255,.18);
+  animation: aroma-pill .3s var(--out) both;
+}
+@keyframes aroma-pill { from { opacity: .4; transform: scaleX(.9); } to { opacity: 1; transform: none; } }
+[data-testid="stPopoverBody"] { background: rgba(255,252,247,.88) !important; backdrop-filter: blur(18px) saturate(1.2); -webkit-backdrop-filter: blur(18px) saturate(1.2); box-shadow: var(--lift); }
+[data-testid="stToast"], [data-testid="stToastContainer"] > div { backdrop-filter: blur(12px); background: rgba(255,252,247,.92); border: 1px solid rgba(194,160,108,.35); }
+
+/* Botoes tateis: mola no hover, afunda no clique, brilho que varre o primario */
+div.stButton > button, div[data-testid="stDownloadButton"] > button, div[data-testid="stFormSubmitButton"] > button {
+  transition: transform .35s var(--spring), box-shadow .25s var(--out), background-color .2s ease, border-color .2s ease;
+}
+div.stButton > button:hover, div[data-testid="stDownloadButton"] > button:hover, div[data-testid="stFormSubmitButton"] > button:hover {
+  transform: translateY(-2px); box-shadow: 0 0 0 3px rgba(194,160,108,.22), 0 6px 14px rgba(48,37,29,.12);
+}
+div.stButton > button:active, div[data-testid="stDownloadButton"] > button:active, div[data-testid="stFormSubmitButton"] > button:active {
+  transform: translateY(0) scale(.97); box-shadow: inset 0 2px 4px rgba(48,37,29,.18); transition-duration: .08s;
+}
+div.stButton > button[kind="primary"], div[data-testid="stFormSubmitButton"] > button[kind="primary"] {
+  position: relative; overflow: hidden;
+  background: linear-gradient(180deg, #5C4332, #4A3527) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -2px 0 var(--gold), 0 6px 16px rgba(74,53,39,.30);
+}
+div.stButton > button[kind="primary"]:hover, div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover {
+  background: linear-gradient(180deg, #6B4D39, #523B2C) !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset 0 -2px 0 var(--gold), 0 10px 22px rgba(74,53,39,.38);
+}
+div.stButton > button[kind="primary"]::after, div[data-testid="stFormSubmitButton"] > button[kind="primary"]::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; transform: translateX(-130%);
+  background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.26) 50%, transparent 70%); transition: transform .8s var(--out);
+}
+div.stButton > button[kind="primary"]:hover::after, div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover::after { transform: translateX(130%); }
+div[class*="st-key-top_navigation"] div.stButton > button:hover { transform: none; box-shadow: none; }
+
+/* ================= Login cinematografico ================= */
+.login-bg { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; background: #1E1712; }
+.login-bg-img { position: absolute; inset: -4%; background-size: cover; background-position: center 40%;
+  filter: sepia(.22) saturate(1.08) brightness(.92); animation: aroma-kenburns 28s ease-in-out infinite alternate; }
+.login-bg-shade { position: absolute; inset: 0;
+  background: radial-gradient(700px 480px at 72% 55%, rgba(194,160,108,.22), transparent 65%),
+    linear-gradient(90deg, rgba(30,23,18,.55) 0%, rgba(30,23,18,.35) 45%, rgba(30,23,18,.72) 100%),
+    linear-gradient(0deg, rgba(30,23,18,.85) 0%, transparent 45%); }
+@keyframes aroma-kenburns { from { transform: scale(1) translate3d(0,0,0); } to { transform: scale(1.09) translate3d(-1.2%,-1%,0); } }
+.login-steam i { position: absolute; bottom: -10px; left: var(--x); width: var(--s); height: var(--s); border-radius: 50%;
+  background: rgba(244,233,216,.55); filter: blur(1.5px); opacity: 0; animation: aroma-steam var(--d) linear var(--w) infinite; }
+@keyframes aroma-steam { 0% { transform: translate3d(0,0,0); opacity: 0; } 15% { opacity: .55; } 100% { transform: translate3d(24px,-78vh,0); opacity: 0; } }
+div[class*="st-key-login_card"], .login-hero { position: relative; z-index: 2; }
+.login-hero { background: none; border-radius: 0; min-height: 520px; filter: none; box-shadow: none; align-items: flex-start; text-align: left; justify-content: center; padding: 1rem 1rem 1rem 0; }
+.login-compass { position: absolute; width: min(420px, 90%); left: -60px; top: 50%; margin-top: -210px; opacity: .55; animation: aroma-spin 140s linear infinite; z-index: -1; pointer-events: none; }
+@keyframes aroma-spin { to { transform: rotate(360deg); } }
+.login-hero .login-name { font-size: clamp(2rem, 4.2vw, 3.2rem); letter-spacing: .14em; animation: aroma-track 1.4s var(--out) both; text-shadow: 0 2px 24px rgba(0,0,0,.5); }
+@keyframes aroma-track { from { letter-spacing: .4em; opacity: 0; } to { letter-spacing: .14em; opacity: 1; } }
+.login-hero .login-tagline { animation: aroma-in .8s var(--out) .5s both; text-shadow: 0 2px 16px rgba(0,0,0,.5); }
+div[class*="st-key-login_card"] {
+  background: rgba(34,25,19,.58); backdrop-filter: blur(22px) saturate(1.4); -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  border: 1px solid rgba(244,233,216,.20); border-radius: 22px; padding: 1.8rem 1.8rem 1.5rem;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 30px 80px rgba(0,0,0,.45); animation: aroma-card .9s var(--out) .15s both;
+}
+@keyframes aroma-card { from { opacity: 0; transform: translateY(18px) scale(.985); } to { opacity: 1; transform: none; } }
+div[class*="st-key-login_card"] .login-logo { width: 72px; height: 72px; margin-bottom: .2rem; }
+div[class*="st-key-login_card"] :is(h1, h2, h3) { color: var(--cream) !important; font-size: 1.9rem; }
+div[class*="st-key-login_card"] :is(label, label p, [data-testid="stWidgetLabel"] p, [data-testid="stCaption"], p) { color: #E9DCC8 !important; }
+div[class*="st-key-login_card"] div[data-baseweb="input"], div[class*="st-key-login_card"] div[data-baseweb="base-input"] { background: rgba(255,255,255,.10) !important; border-color: rgba(244,233,216,.28) !important; border-radius: 10px; }
+div[class*="st-key-login_card"] div[data-baseweb="input"] input { background: transparent !important; color: #FFF8EE !important; -webkit-text-fill-color: #FFF8EE; }
+div[class*="st-key-login_card"] div[data-baseweb="input"] button { background: transparent !important; color: #E9DCC8 !important; }
+div[class*="st-key-login_card"] div[data-baseweb="input"]:focus-within { border-color: var(--gold) !important; box-shadow: 0 0 0 3px rgba(194,160,108,.35); }
+div[class*="st-key-login_card"] div.stButton > button[kind="primary"] {
+  background: linear-gradient(180deg, #D8B785, #B48A52) !important; color: #2A1E15 !important; border-color: #D8B785 !important; font-weight: 700;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 8px 22px rgba(194,160,108,.35);
+}
+div[class*="st-key-login_card"] div.stButton > button[kind="primary"]:hover { background: linear-gradient(180deg, #E4C593, #BF945A) !important; }
+div[class*="st-key-login_card"] [data-testid="stAlert"] { animation: aroma-shake .4s var(--out); }
+@keyframes aroma-shake { 20% { transform: translateX(-7px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(3px); } }
+@media (max-width: 900px) { .login-hero { min-height: 190px; padding: 1rem 0; } .login-compass { display: none; } div[class*="st-key-login_card"] { padding: 1.3rem; } }
+@media (prefers-reduced-motion: reduce) {
+  .login-bg-img, .login-steam i, .login-compass, div[class*="st-key-login_card"], .login-hero .login-name, .login-hero .login-tagline { animation: none !important; }
+  .login-steam { display: none; }
+}
+/* ================= Dados vivos v4 ================= */
+@keyframes aroma-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+[data-testid="stMetricValue"] { animation: aroma-rise .6s var(--out) both; }
+/* Sparkline dentro do KPI */
+.kpi-spark { position: relative; height: 40px; margin: .15rem 0 .5rem; }
+.kpi-spark svg { width: 100%; height: 36px; display: block; overflow: visible; }
+.kpi-spark-line { stroke-dasharray: 1; stroke-dashoffset: 1; animation: aroma-draw 1.3s var(--out) .2s forwards; }
+@keyframes aroma-draw { to { stroke-dashoffset: 0; } }
+.kpi-spark-dot { position: absolute; right: -4px; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; background: #C2A06C; box-shadow: 0 0 0 0 rgba(194,160,108,.6); animation: aroma-ping 2s ease-out infinite; }
+@keyframes aroma-ping { 0% { box-shadow: 0 0 0 0 rgba(194,160,108,.55); } 80%,100% { box-shadow: 0 0 0 9px rgba(194,160,108,0); } }
+.kpi-spark-label { position: absolute; left: 0; bottom: -14px; font-size: .68rem; color: var(--muted); letter-spacing: .04em; }
+/* Primeiro KPI (com sparkline) vira o cartao de destaque */
+div[class*="st-key-kpi_"]:has(.kpi-spark) {
+  background: radial-gradient(420px 220px at 92% 0%, rgba(194,160,108,.38), transparent 62%), linear-gradient(135deg, #4A3527, #2B2018);
+  border-color: rgba(194,160,108,.35); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), var(--lift);
+}
+div[class*="st-key-kpi_"]:has(.kpi-spark) :is([data-testid="stMetricLabel"], [data-testid="stMetricLabel"] *, [data-testid="stCaption"]) { color: #E3D3BC !important; }
+div[class*="st-key-kpi_"]:has(.kpi-spark) [data-testid="stMetricValue"] { color: #FFF6E8 !important; font-family: var(--serif); font-weight: 700; font-size: 2.4rem; }
+div[class*="st-key-kpi_"]:has(.kpi-spark) .kpi-spark-label { color: #CDB89B; }
+div[class*="st-key-kpi_"]:has(.kpi-spark) div.stButton > button { background: rgba(255,255,255,.10) !important; color: #FBEFDC !important; border-color: rgba(244,233,216,.25) !important; }
+div[class*="st-key-kpi_"]:has(.kpi-spark) div.stButton > button:hover { background: rgba(255,255,255,.18) !important; border-color: var(--gold) !important; }
+/* Barra de progresso animada */
+.kpi-meter { height: 6px; border-radius: 6px; background: #EFE6D9; overflow: hidden; margin: .2rem 0 .6rem; }
+.kpi-meter span { display: block; height: 100%; width: var(--p); border-radius: 6px; transform-origin: left; animation: aroma-grow .9s var(--out) .15s both; background: linear-gradient(90deg, #3F6B52, #6E9B7C); }
+.kpi-meter--alert span { background: linear-gradient(90deg, #D9A441, #B3402F); }
+@keyframes aroma-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* Indicador "ao vivo" (cozinha) */
+.live-badge { display: inline-flex; align-items: center; gap: .45rem; padding: .18rem .7rem .18rem .55rem; margin: 0 0 .5rem; border-radius: 999px; font-size: .75rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #2F6B45; background: rgba(63,107,82,.12); border: 1px solid rgba(63,107,82,.25); }
+.live-badge i { width: 8px; height: 8px; border-radius: 50%; background: #3F9A62; animation: aroma-live 1.8s ease-out infinite; }
+@keyframes aroma-live { 0% { box-shadow: 0 0 0 0 rgba(63,154,98,.55); } 80%,100% { box-shadow: 0 0 0 9px rgba(63,154,98,0); } }
+/* Barra de prazo no topo da comanda */
+.kcard-sla { height: 5px; margin: -.25rem 0 .55rem; border-radius: 5px; background: rgba(48,37,29,.08); overflow: hidden; }
+.kcard-sla span { display: block; height: 100%; width: var(--p); border-radius: 5px; transform-origin: left; animation: aroma-grow .8s var(--out) both; transition: width .6s var(--out); }
+.kcard-sla--ok span { background: linear-gradient(90deg, #3F6B52, #5E9275); }
+.kcard-sla--warn span { background: linear-gradient(90deg, #D9A441, #C28A2B); }
+.kcard-sla--late span { background: linear-gradient(90deg, #C9503C, #A8321F); }
+/* Comanda nova: entra deslizando com brilho ambar que se apaga */
+div[class*="st-key-kitchen_order_"]:has(.kcard-new) { animation: aroma-slide-in .5s var(--out) both, aroma-glow 2.4s ease-out .3s both; }
+@keyframes aroma-slide-in { from { opacity: 0; transform: translateX(26px); } to { opacity: 1; transform: none; } }
+@keyframes aroma-glow { 0% { box-shadow: 0 0 0 0 rgba(217,164,65,.7); } 100% { box-shadow: 0 0 0 14px rgba(217,164,65,0); } }
+.kcard-age { font-variant-numeric: tabular-nums; }
+.age-late { box-shadow: 0 0 0 0 rgba(179,64,47,.5); animation: aroma-badge 2.2s ease-out infinite; }
+@keyframes aroma-badge { 0% { box-shadow: 0 0 0 0 rgba(179,64,47,.45); } 80%,100% { box-shadow: 0 0 0 8px rgba(179,64,47,0); } }
+.kanban-count { transition: transform .3s var(--spring); }
+.kcol-title:hover .kanban-count { transform: scale(1.15); }
+@media (prefers-reduced-motion: reduce) {
+  .kpi-spark-line, .kpi-spark-dot, .kpi-meter span, .kcard-sla span, .live-badge i, .age-late, [data-testid="stMetricValue"],
+  div[class*="st-key-kitchen_order_"]:has(.kcard-new) { animation: none !important; }
+  .kpi-spark-line { stroke-dashoffset: 0; }
+}

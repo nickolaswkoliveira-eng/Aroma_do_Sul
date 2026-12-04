@@ -35,7 +35,7 @@ def _watermark_css() -> str:
     uri = asset_uri("logo-watermark.png")
     return (
         ':root { --wm: url(' + uri + '); }\n'
-        '[data-testid="stAppViewContainer"] { background: var(--wm) no-repeat center center / '
+        '[data-testid="stAppViewContainer"] { background: var(--light-amber), var(--light-umber), var(--wm) no-repeat center center / '
         'min(62vw, 780px) fixed, var(--canvas); }\n'
         '@media (max-width: 900px) { [data-testid="stAppViewContainer"] { background: var(--wm) '
         'no-repeat center center / min(92vw, 440px) fixed, var(--canvas); } }'
@@ -58,9 +58,18 @@ def brand_lockup() -> None:
 
 
 def login_hero() -> None:
-    overlay = "linear-gradient(180deg, rgba(48,37,29,.10) 0%, rgba(48,37,29,.35) 55%, rgba(48,37,29,.88) 100%)"
+    """Cena do login: foto em tela cheia (zoom lento), sombra quente, vapor e a marca em texto sobre a imagem."""
+    steam = "".join(
+        f'<i style="--x:{10 + index * 7.5:.1f}%;--d:{9 + (index * 5) % 7}s;--s:{2 + index % 3}px;--w:{-(index * 1.3):.1f}s"></i>'
+        for index in range(12)
+    )
     st.markdown(
-        f'<div class="login-hero" style="background-image:{overlay},url({asset_uri("foto-login.jpg")})">'
+        '<div class="login-bg">'
+        f'<div class="login-bg-img" style="background-image:url({asset_uri("foto-login.jpg")})"></div>'
+        '<div class="login-bg-shade"></div>'
+        f'<div class="login-steam">{steam}</div></div>'
+        '<div class="login-hero">'
+        f'<img class="login-compass" src="{asset_uri("logo-watermark.png")}" alt="">'
         f'<div class="login-name">{escape(APP_NAME)}</div>'
         '<div class="login-tagline">Pedidos, cozinha e caixa em um só lugar.</div></div>',
         unsafe_allow_html=True,
@@ -68,9 +77,8 @@ def login_hero() -> None:
 
 
 def login_logo() -> None:
-    st.markdown(f'<img class="login-logo" src="{asset_uri("logo-ink.png")}" alt="{escape(APP_NAME)}">',
+    st.markdown(f'<img class="login-logo" src="{asset_uri("logo-cream.png")}" alt="{escape(APP_NAME)}">',
                 unsafe_allow_html=True)
-
 
 def empty_state(title: str, message: str = "") -> None:
     """Estado vazio acolhedor (logo da casa ao lado da mensagem) para telas sem pendências."""
@@ -83,7 +91,7 @@ def empty_state(title: str, message: str = "") -> None:
     )
 
 
-def flash(message: str, icon: str = "✅") -> None:
+def flash(message: str, icon: str = ":material/check_circle:") -> None:
     """Agenda um toast para a próxima renderização; sobrevive ao st.rerun() que vem logo após a ação."""
     st.session_state["_flash_toast"] = (message, icon)
 
@@ -119,9 +127,11 @@ def confirm_action(key: str, title: str, message: str, on_confirm: Callable[[], 
 
 
 NAV_ICONS = {
-    "Início": "🏠", "Pedidos": "🛒", "Comandas": "🧾", "Cozinha": "👨‍🍳", "Caixa": "💰", "Estoque": "📦",
-    "Visão geral": "📈", "Relatórios": "📊", "Financeiro": "💳", "Central de Inteligência": "🧠",
-    "Configurações": "⚙️", "Usuários": "👤",
+    "Início": ":material/home:", "Pedidos": ":material/shopping_cart:", "Comandas": ":material/receipt_long:",
+    "Cozinha": ":material/restaurant:", "Caixa": ":material/payments:", "Estoque": ":material/inventory_2:",
+    "Visão geral": ":material/monitoring:", "Relatórios": ":material/bar_chart:",
+    "Financeiro": ":material/account_balance_wallet:", "Central de Inteligência": ":material/psychology:",
+    "Configurações": ":material/settings:", "Usuários": ":material/person:",
 }
 
 
@@ -164,7 +174,7 @@ def top_navigation(groups: dict[str, list[tuple[str, str]]], user_name: str,
                             for item_label, destination in items:
                                 _nav_button(item_label, destination, "navmore", active_page, on_navigate)
         with columns[-1]:
-            with st.popover(user_name, icon="👤", use_container_width=True):
+            with st.popover(user_name, icon=":material/person:", use_container_width=True):
                 st.caption("Sessão ativa")
                 if on_logout and st.button("Sair", key="logout_button", width="stretch"):
                     on_logout()
@@ -178,7 +188,7 @@ def top_navigation(groups: dict[str, list[tuple[str, str]]], user_name: str,
         with brand_column:
             brand_lockup()
         with profile_column:
-            with st.popover("", icon="👤", use_container_width=True):
+            with st.popover("", icon=":material/person:", use_container_width=True):
                 st.caption(user_name)
                 if on_logout and st.button("Sair", key="mobile_logout_button", width="stretch"):
                     on_logout()

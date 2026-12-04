@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 import streamlit as st
 import streamlit.components.v1 as components
 
+from components.icons import svg_icon
 from components.layout import empty_state, flash, section_heading
 from database.connection import get_session
 from models.entities import Customer, Order, OrderItem, OrderItemAddon, Product
@@ -37,7 +38,7 @@ div[data-testid="stMainBlockContainer"] div.stButton > button { min-height: 3.4r
 NEXT_STATUS = {"Recebido": "Em preparo", "Em preparo": "Pronto", "Pronto": "Entregue", "Entregue": "Finalizado"}
 BUTTON_LABEL = {"Em preparo": "▶  Iniciar preparo", "Pronto": "✔  Pedido pronto",
                 "Entregue": "Marcar entregue", "Finalizado": "Finalizar pedido"}
-FLASH_ICON = {"Em preparo": "🔥", "Pronto": "✅", "Entregue": "📦", "Finalizado": "🏁"}
+FLASH_ICON = {"Em preparo": ":material/local_fire_department:", "Pronto": ":material/check_circle:", "Entregue": ":material/inventory_2:", "Finalizado": ":material/flag:"}
 BOARD_COLUMNS = ("Recebido", "Em preparo", "Pronto")
 ALL_STATIONS = "Todas"
 
@@ -83,18 +84,29 @@ def _load_lines(session, order_ids: list[int]) -> dict[int, list[Line]]:
     return lines
 
 
+def _thresholds(order: Order, average: float):
+    if order.status == "Recebido":
+        return order.created_at, 5, 10          # esperando alguém iniciar
+    if order.status == "Em preparo":
+        return order.started_at or order.created_at, average, average * 1.5
+    if order.status == "Pronto":
+        return order.ready_at or order.created_at, 3, 6   # esperando retirada
+    return order.delivered_at or order.created_at, float("inf"), float("inf")
+
+
 def _clock(order: Order, now, average: float) -> tuple[str, int]:
     """Urgência (ok/warn/late) e minutos na etapa atual: quanto tempo o pedido espera ali."""
-    if order.status == "Recebido":
-        since, warn, late = order.created_at, 5, 10          # esperando alguém iniciar
-    elif order.status == "Em preparo":
-        since, warn, late = order.started_at or order.created_at, average, average * 1.5
-    elif order.status == "Pronto":
-        since, warn, late = order.ready_at or order.created_at, 3, 6   # esperando retirada
-    else:
-        since, warn, late = order.delivered_at or order.created_at, float("inf"), float("inf")
+    since, warn, late = _thresholds(order, average)
     minutes = int((now - since).total_seconds() // 60)
     return ("late" if minutes >= late else "warn" if minutes >= warn else "ok"), minutes
+
+
+def _sla_fraction(order: Order, now, average: float) -> float | None:
+    """Quanto do prazo da etapa já foi gasto (0 a 1); None quando a etapa não tem prazo."""
+    since, _, late = _thresholds(order, average)
+    if late == float("inf") or late <= 0:
+        return None
+    return max(0.0, min(1.0, (now - since).total_seconds() / 60 / late))
 
 
 def _timeline(order: Order) -> str:
@@ -104,7 +116,7 @@ def _timeline(order: Order) -> str:
 
 
 def _card_markup(order: Order, lines: list[Line], customer: str, urgency: str, minutes: int,
-                 station_filter: str, show_station: bool) -> str:
+                 station_filter: str, show_station: bool, sla: float | None = None) -> str:
     table = f"Mesa {order.table_number:02d}" if order.table_number is not None else "Balcão"
     prepared = [line for line in lines if line.prepared and station_filter in (ALL_STATIONS, line.station)]
     ready = [line for line in lines if not line.prepared]
@@ -117,14 +129,15 @@ def _card_markup(order: Order, lines: list[Line], customer: str, urgency: str, m
         + "</li>"
         for line in prepared
     )
-    customer_line = f'<div class="kcard-customer">👤 {escape(customer)}</div>' if customer else ""
-    order_note = f'<div class="kcard-note kcard-note--order">📝 {escape(order.notes)}</div>' if order.notes else ""
+    customer_line = f'<div class="kcard-customer">{svg_icon("user")} {escape(customer)}</div>' if customer else ""
+    order_note = f'<div class="kcard-note kcard-note--order">{svg_icon("pencil")} {escape(order.notes)}</div>' if order.notes else ""
     ready_line = (
         '<div class="kcard-ready">🥤 Levar do balcão: '
         + ", ".join(f"{line.quantity}× {escape(line.name)}" for line in ready) + "</div>"
     ) if ready else ""
+    sla_bar = f'<div class="kcard-sla kcard-sla--{urgency}"><span style="--p:{sla * 100:.0f}%"></span></div>' if sla is not None else ""
     return (
-        f'<div class="kcard-head"><div><span class="kcard-id">#{order.id}</span> '
+        f'{sla_bar}<div class="kcard-head"><div><span class="kcard-id">#{order.id}</span> '
         f'<span class="kcard-table">{table}</span> {new_badge}</div>'
         f'<span class="age-badge age-{urgency} kcard-age">{minutes} min</span></div>'
         f'{customer_line}<ul class="kcard-items">{items}</ul>{order_note}{ready_line}'
@@ -164,7 +177,7 @@ def _announce_new_orders(active: list[Order]) -> None:
     new_ids = sorted(current_ids - seen)
     if not new_ids:
         return
-    st.toast("Novo pedido na fila: " + ", ".join(f"#{order_id}" for order_id in new_ids), icon="🔔")
+    st.toast("Novo pedido na fila: " + ", ".join(f"#{order_id}" for order_id in new_ids), icon=":material/notifications_active:")
     if st.session_state.get("kitchen.sound", True):
         components.html(BEEP_SCRIPT.format(nonce=local_now().isoformat()), height=0)
 
@@ -193,14 +206,15 @@ def _render_order_card(session, order: Order, lines: list[Line], customer: str, 
                        station_filter: str, show_station: bool, responsible: str, context: str) -> None:
     urgency, minutes = _clock(order, now, average)
     with st.container(key=f"kitchen_order_{order.id}_{urgency}_{context}"):
-        st.markdown(_card_markup(order, lines, customer, urgency, minutes, station_filter, show_station),
+        st.markdown(_card_markup(order, lines, customer, urgency, minutes, station_filter, show_station,
+                                 _sla_fraction(order, now, average)),
                     unsafe_allow_html=True)
         next_status = NEXT_STATUS.get(order.status)
         if next_status and st.button(BUTTON_LABEL[next_status], key=f"status_{order.id}", width="stretch",
                                      type="primary" if order.status != "Entregue" else "secondary"):
             try:
                 update_order_status(session, order, next_status, responsible)
-                flash(f"Pedido #{order.id}: {next_status}", FLASH_ICON.get(next_status, "✅"))
+                flash(f"Pedido #{order.id}: {next_status}", FLASH_ICON.get(next_status, ":material/check_circle:"))
                 st.rerun()
             except ValueError as error:
                 st.error(str(error))
@@ -216,6 +230,7 @@ def _render_queue_content(session, responsible: str, station: str = ALL_STATIONS
     stats, average = _stats_markup(session, now, today)
     st.markdown(stats, unsafe_allow_html=True)
     if show_auto_refresh_caption:
+        st.markdown('<span class="live-badge"><i></i>Ao vivo</span>', unsafe_allow_html=True)
         st.caption("Atualização automática a cada 8 s")
 
     names, _ = station_names(session)
@@ -276,7 +291,7 @@ def _render_compact_status(session) -> None:
         st.success("Nenhum pedido em andamento.")
         return
     lines_by_order = _load_lines(session, [order.id for order in active])
-    icons = {"Recebido": "🕐", "Em preparo": "🔥", "Pronto": "✅", "Entregue": "📦"}
+    icons = {"Recebido": svg_icon("clock"), "Em preparo": svg_icon("flame"), "Pronto": svg_icon("check-circle"), "Entregue": svg_icon("package")}
     for order in active:
         table = f"Mesa {order.table_number:02d}" if order.table_number is not None else "Sem mesa"
         minutes = int((now - order.created_at).total_seconds() // 60)
