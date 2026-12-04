@@ -35,10 +35,10 @@ def _watermark_css() -> str:
     uri = asset_uri("logo-watermark.png")
     return (
         ':root { --wm: url(' + uri + '); }\n'
-        '[data-testid="stAppViewContainer"] { background: var(--wm) no-repeat right 3vw bottom 4vh / '
-        'min(38vw, 520px) fixed, var(--canvas); }\n'
+        '[data-testid="stAppViewContainer"] { background: var(--wm) no-repeat center center / '
+        'min(62vw, 780px) fixed, var(--canvas); }\n'
         '@media (max-width: 900px) { [data-testid="stAppViewContainer"] { background: var(--wm) '
-        'no-repeat center 70% / min(80vw, 340px) fixed, var(--canvas); } }'
+        'no-repeat center center / min(92vw, 440px) fixed, var(--canvas); } }'
     )
 
 
