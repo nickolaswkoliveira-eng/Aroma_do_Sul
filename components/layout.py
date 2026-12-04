@@ -46,7 +46,8 @@ def configure_page() -> None:
     from PIL import Image
 
     st.set_page_config(page_title=APP_NAME, page_icon=Image.open(ASSETS / "logo-mark.png"), layout="wide")
-    st.markdown(f"<style>{FONT_IMPORT}\n{_theme_css()}\n{_watermark_css()}</style>", unsafe_allow_html=True)
+    st.markdown(f"<style>{FONT_IMPORT}\n{_theme_css()}\n{_watermark_css()}</style>"
+                f'<div class="home-ambient">{steam_particles(14)}</div>', unsafe_allow_html=True)
 
 
 def brand_lockup() -> None:
@@ -95,7 +96,7 @@ def empty_state(title: str, message: str = "") -> None:
     """Estado vazio acolhedor (logo da casa ao lado da mensagem) para telas sem pendências."""
     st.markdown(
         '<div class="empty-state">'
-        f'<img src="{asset_uri("logo-ink.png")}" alt="">'
+        f'<img src="{asset_uri("logo-cream.png")}" alt="">'
         f'<div><div class="empty-state-title">{escape(title)}</div>'
         f'<div class="empty-state-text">{escape(message)}</div></div></div>',
         unsafe_allow_html=True,

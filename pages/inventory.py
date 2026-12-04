@@ -487,14 +487,14 @@ def render(session: Session) -> None:
                 match = table["Código"].str.contains(query, case=False, na=False) | table["Produto"].str.contains(query, case=False, na=False)
                 table = table[match]
             def row_style(row):
-                background = "#FFFFFF" if row.name % 2 == 0 else "#FCFAF7"
-                return [f"background-color: {background}; color: #30251D" for _ in row]
+                background = "#2A2019" if row.name % 2 == 0 else "#241B15"
+                return [f"background-color: {background}; color: #F4E9D8" for _ in row]
             def status_style(value):
                 if value in ("Crítico", "Zerado"):
-                    return "background-color: #FCE8E5; color: #8E332A; font-weight: 700"
+                    return "background-color: #4A2620; color: #FFB4A6; font-weight: 700"
                 if value == "Atenção":
-                    return "background-color: #FFF3D7; color: #7C5200; font-weight: 700"
-                return "background-color: #E8F3EA; color: #315D3B; font-weight: 700"
+                    return "background-color: #4A3A17; color: #F2CB77; font-weight: 700"
+                return "background-color: #1F3A29; color: #9AD8B0; font-weight: 700"
             styled_table: Styler = table.style.apply(row_style, axis=1).map(status_style, subset=["Nível"])
             st.dataframe(styled_table, width="stretch", height=440, hide_index=True)
             zero_count = sum(stock_level(stock.quantity, stock.minimum_quantity) == "Zerado"

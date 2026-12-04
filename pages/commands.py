@@ -23,9 +23,9 @@ def _acting_user() -> str:
 def _summary_strip(balance: dict[str, float]) -> None:
     cells = [("Subtotal", currency(balance["subtotal"]), "")]
     if balance["discount"] > 0:
-        cells.append(("Desconto", f"−{currency(balance['discount'])}", "#8A4B2A"))
+        cells.append(("Desconto", f"−{currency(balance['discount'])}", "#E0A07A"))
     if balance["paid"] > 0:
-        cells.append(("Já pago", currency(balance["paid"]), "#2F6B3D"))
+        cells.append(("Já pago", currency(balance["paid"]), "#7FD3A0"))
     cells.append(("Falta pagar", currency(balance["remaining"]), "var(--espresso)"))
     html = "".join(
         f'<div style="flex:1 1 110px;background:var(--surface);border:1px solid var(--line);border-radius:8px;'

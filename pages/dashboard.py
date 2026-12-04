@@ -92,7 +92,6 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
         stock_recommendations = [item for item in purchase_recommendations(session)
                                  if item["needs_action"]]
     if summary:
-        st.markdown(f'<div class="home-ambient">{steam_particles(10)}</div>', unsafe_allow_html=True)
         st.subheader("Resumo rápido")
         with st.container(key="home_summary_metrics"):
             summary_columns = st.columns(len(summary))

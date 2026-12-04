@@ -483,7 +483,7 @@ def _product_report(session: Session) -> None:
         st.subheader("Curva ABC de faturamento")
         pareto = ranked.assign(Acumulado=ranked["Faturamento"].cumsum() / total_revenue * 100).head(max(top_n, 12))
         chart = px.line(pareto, x="Produto", y="Acumulado", markers=True, color_discrete_sequence=CHART_COLORS)
-        chart.add_hline(y=80, line_dash="dash", line_color="#7A5A3E", annotation_text="80%")
+        chart.add_hline(y=80, line_dash="dash", line_color="#C2A06C", annotation_text="80%")
         chart.update_layout(height=420, yaxis_title="Acumulado (%)", margin=dict(l=0, r=0, t=10, b=0))
         chart.update_traces(hovertemplate="%{x}<br><b>%{y:.1f}%</b> acumulado<extra></extra>")
         apply_chart_theme(chart)
@@ -547,7 +547,7 @@ def _peak_report(session: Session) -> None:
         by_hour.loc[by_hour["Hora"] == quietest_hour, "Tipo"] = "Menor movimento"
         chart = px.bar(
             by_hour, x="Pedidos", y="Faixa", orientation="h", color="Tipo", text="Pedidos",
-            color_discrete_map={"Pico de pedidos": "#B08968", "Menor movimento": "#6D4C41", "Demais horários": "#3F6B52"},
+            color_discrete_map={"Pico de pedidos": "#D8B785", "Menor movimento": "#8A6A50", "Demais horários": "#6FB58A"},
             category_orders={"Tipo": ["Pico de pedidos", "Menor movimento", "Demais horários"]},
         )
         chart.update_layout(height=380, margin=dict(l=0, r=0, t=8, b=0), legend_title_text="",
@@ -661,7 +661,7 @@ def _stock_report(session: Session) -> None:
             height=420, margin=dict(l=0, r=0, t=10, b=0), coloraxis_colorbar_title="Dias",
             yaxis={"categoryorder": "array", "categoryarray": chart_data["Produto"].tolist()[::-1]},
         )
-        chart.add_vline(x=7, line_dash="dash", line_color="#7A5A3E", annotation_text="Meta 7 dias",
+        chart.add_vline(x=7, line_dash="dash", line_color="#C2A06C", annotation_text="Meta 7 dias",
                         annotation_position="top right")
         apply_chart_theme(chart)
         st.plotly_chart(chart, width="stretch")
