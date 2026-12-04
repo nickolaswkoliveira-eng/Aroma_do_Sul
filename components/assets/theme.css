@@ -612,3 +612,14 @@ div[class*="st-key-login_card"] [data-testid="stTextInputRootElement"] svg { col
 div[class*="st-key-login_card"] [data-testid="stTextInputRootElement"]:focus-within { border-color: var(--gold) !important; box-shadow: 0 0 0 3px rgba(194,160,108,.35); }
 /* Texto do botao legivel (a regra de "p" do cartao estava pintando o rotulo de creme) */
 div[class*="st-key-login_card"] div.stButton > button[kind="primary"], div[class*="st-key-login_card"] div.stButton > button[kind="primary"] :is(p, span, div) { color: #2A1E15 !important; font-weight: 700; }
+/* Login: preenchimento automatico do navegador (Chrome/Edge pintam o campo de azul-claro) */
+div[class*="st-key-login_card"] input:-webkit-autofill,
+div[class*="st-key-login_card"] input:-webkit-autofill:hover,
+div[class*="st-key-login_card"] input:-webkit-autofill:focus,
+div[class*="st-key-login_card"] input:-webkit-autofill:active {
+  -webkit-text-fill-color: #FFF8EE !important; caret-color: #C2A06C;
+  -webkit-box-shadow: 0 0 0 1000px #3A2E25 inset !important; box-shadow: 0 0 0 1000px #3A2E25 inset !important;
+  transition: background-color 600000s 0s, color 600000s 0s; border-radius: 9px;
+}
+div[class*="st-key-login_card"] input { color-scheme: dark; }
+div[class*="st-key-login_card"] [data-testid="InputInstructions"], div[class*="st-key-login_card"] [data-testid="InputInstructions"] * { color: #BBA993 !important; }
