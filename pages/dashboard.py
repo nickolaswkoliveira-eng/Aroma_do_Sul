@@ -67,7 +67,8 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
         summary.append(("Vendas hoje", currency(revenue), "Total recebido no caixa por comandas",
                         "Ver indicadores", destination, False))
         week = [_sales_total_for_day(session, today - timedelta(days=offset)) for offset in range(6, 0, -1)] + [revenue]
-        extras["Vendas hoje"] = sparkline_svg(week, "sales", "últimos 7 dias")
+        extras["Vendas hoje"] = (sparkline_svg(week, "sales", "últimos 7 dias")
+                                 or '<div class="kpi-spark kpi-spark--empty"><span class="kpi-spark-label">sem vendas nos últimos 7 dias</span></div>')
     active_orders = session.scalar(select(func.count(Order.id)).where(
         Order.status.in_(("Recebido", "Em preparo")))) or 0
     order_targets = [page for page in ("Cozinha", "Pedidos") if page in available_pages]
@@ -91,6 +92,7 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
         stock_recommendations = [item for item in purchase_recommendations(session)
                                  if item["needs_action"]]
     if summary:
+        st.markdown(f'<div class="home-ambient">{steam_particles(10)}</div>', unsafe_allow_html=True)
         st.subheader("Resumo rápido")
         with st.container(key="home_summary_metrics"):
             summary_columns = st.columns(len(summary))

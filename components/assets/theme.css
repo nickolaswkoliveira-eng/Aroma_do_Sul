@@ -662,3 +662,28 @@ div[class*="st-key-top_navigation"] {
 }
 .title-rule { background: linear-gradient(90deg, var(--gold), transparent); width: 72px; }
 @media (prefers-reduced-motion: reduce) { .enter-veil, .home-steam { display: none; } .home-hero .home-title, .home-hero .home-eyebrow, .home-hero .home-description { animation: none !important; } }
+/* ================= Continuidade v5.1 (mais visivel) ================= */
+/* Fundo da pagina: luz ambar mais presente e vinheta quente embaixo */
+:root {
+  --light-amber: radial-gradient(1000px 600px at 4% -6%, rgba(194,160,108,.38), transparent 62%), radial-gradient(900px 500px at 100% 105%, rgba(118,88,63,.14), transparent 60%);
+}
+/* Vapor dourado de fundo, so na home */
+.home-ambient { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.home-ambient i { position: absolute; bottom: -12px; left: var(--x); width: calc(var(--s) * 2); height: calc(var(--s) * 2); border-radius: 50%;
+  background: radial-gradient(circle, rgba(194,160,108,.75), rgba(194,160,108,0) 70%); filter: blur(1px); opacity: 0; animation: aroma-ambient calc(var(--d) * 1.6) linear var(--w) infinite; }
+@keyframes aroma-ambient { 0% { transform: translate3d(0,0,0); opacity: 0; } 15% { opacity: .7; } 100% { transform: translate3d(30px,-100vh,0); opacity: 0; } }
+/* Banner: particulas maiores e brilhantes + luz */
+.home-steam i { width: calc(var(--s) * 2); height: calc(var(--s) * 2); background: radial-gradient(circle, rgba(255,240,215,.95), rgba(255,240,215,0) 70%); filter: blur(.6px); }
+.home-hero { min-height: 190px; }
+.home-hero::before { background: radial-gradient(480px 260px at 80% 25%, rgba(216,183,133,.38), transparent 65%), linear-gradient(0deg, rgba(30,23,18,.5), transparent 55%); }
+/* KPIs: numeros serifados, filete dourado no topo e fundo quente */
+div[class*="st-key-kpi_"] { position: relative; background: linear-gradient(180deg, #FFFFFF 0%, #FBF5EA 100%); }
+div[class*="st-key-kpi_"]::before { content: ""; position: absolute; top: 0; left: 1rem; right: 1rem; height: 2px; border-radius: 0 0 2px 2px;
+  background: linear-gradient(90deg, var(--gold), rgba(194,160,108,0)); }
+div[class*="st-key-kpi_"] [data-testid="stMetricValue"] { font-family: var(--serif); font-weight: 700; font-size: 2.3rem; color: var(--espresso) !important; }
+div[class*="st-key-kpi_"] [data-testid="stMetricLabel"] { text-transform: uppercase; letter-spacing: .08em; font-size: .72rem; }
+/* O cartao de destaque (primeiro KPI) sempre escuro, como o login */
+.kpi-spark--empty { height: auto; margin: .2rem 0 .8rem; }
+.kpi-spark--empty .kpi-spark-label { position: static; display: block; }
+div[class*="st-key-kpi_"]:has(.kpi-spark)::before { background: linear-gradient(90deg, #D8B785, rgba(216,183,133,0)); }
+div[class*="st-key-kpi_"]:has(.kpi-spark) [data-testid="stMetricValue"] { color: #FFF6E8 !important; }
