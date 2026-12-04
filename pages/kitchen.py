@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 import streamlit as st
 import streamlit.components.v1 as components
 
-from components.layout import flash, section_heading
+from components.layout import empty_state, flash, section_heading
 from database.connection import get_session
 from models.entities import Customer, Order, OrderItem, OrderItemAddon, Product
 from services.domain import update_order_status
@@ -253,8 +253,9 @@ def _render_queue_content(session, responsible: str, station: str = ALL_STATIONS
                 _render_order_card(session, order, lines_by_order.get(order.id, []), customers.get(order.customer_id, ""),
                                    now, average, station, show_station, responsible, "done")
     if not board:
-        st.success("Cozinha em dia. Nenhum pedido pendente." if station == ALL_STATIONS
-                   else f"{station} em dia. Nenhum pedido pendente nesta estação.")
+        empty_state("Cozinha em dia" if station == ALL_STATIONS else f"{station} em dia",
+                    "Nenhum pedido pendente. Novos pedidos aparecem aqui sozinhos." if station == ALL_STATIONS
+                    else "Nenhum pedido pendente nesta estação.")
 
 
 @st.fragment(run_every="8s")

@@ -8,8 +8,11 @@ import streamlit as st
 from config import APP_NAME
 
 
-LOGO_PATH = Path(__file__).parent / "assets" / "cafe-aroma-do-sul.jpg"
-THEME_PATH = Path(__file__).parent / "assets" / "theme.css"
+ASSETS = Path(__file__).parent / "assets"
+THEME_PATH = ASSETS / "theme.css"
+MIME_TYPES = {".png": "image/png", ".jpg": "image/jpeg"}
+# Fonte serifada do título (lembra as letras do logo). Se o navegador não conseguir baixá-la, cai em Georgia.
+FONT_IMPORT = "@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&display=swap');"
 
 
 @st.cache_data(show_spinner=False)
@@ -18,23 +21,51 @@ def _theme_css() -> str:
     return THEME_PATH.read_text(encoding="utf-8")
 
 
-def configure_page() -> None:
-    st.set_page_config(page_title=APP_NAME, page_icon="☕", layout="wide")
-    st.markdown(f"<style>{_theme_css()}</style>", unsafe_allow_html=True)
-
-
 @st.cache_data(show_spinner=False)
-def _encoded_logo() -> str:
-    # Evita reler e recodificar o arquivo em base64 a cada rerun; o logo é fixo em disco.
-    logo_path = LOGO_PATH.with_name("cafe-aroma-do-sul-mark.jpg")
-    return base64.b64encode(logo_path.read_bytes()).decode("ascii")
+def asset_uri(name: str) -> str:
+    """Imagem de components/assets como data URI (lida e codificada uma vez; os arquivos são fixos em disco)."""
+    path = ASSETS / name
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{MIME_TYPES[path.suffix.lower()]};base64,{encoded}"
+
+
+def configure_page() -> None:
+    from PIL import Image
+
+    st.set_page_config(page_title=APP_NAME, page_icon=Image.open(ASSETS / "logo-mark.png"), layout="wide")
+    st.markdown(f"<style>{FONT_IMPORT}\n{_theme_css()}</style>", unsafe_allow_html=True)
 
 
 def brand_lockup() -> None:
-    encoded_logo = _encoded_logo()
     st.markdown(
-        f'<div class="brand-lockup"><img src="data:image/jpeg;base64,{encoded_logo}" '
-        f'alt="{escape(APP_NAME)}"><span>{escape(APP_NAME)}</span></div>',
+        f'<div class="brand-lockup"><img src="{asset_uri("logo-mark.png")}" alt="">'
+        f'<span>{escape(APP_NAME)}</span></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def login_hero() -> None:
+    overlay = "linear-gradient(180deg, rgba(48,37,29,.10) 0%, rgba(48,37,29,.35) 55%, rgba(48,37,29,.88) 100%)"
+    st.markdown(
+        f'<div class="login-hero" style="background-image:{overlay},url({asset_uri("foto-login.jpg")})">'
+        f'<div class="login-name">{escape(APP_NAME)}</div>'
+        '<div class="login-tagline">Pedidos, cozinha e caixa em um só lugar.</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def login_logo() -> None:
+    st.markdown(f'<img class="login-logo" src="{asset_uri("logo-ink.png")}" alt="{escape(APP_NAME)}">',
+                unsafe_allow_html=True)
+
+
+def empty_state(title: str, message: str = "") -> None:
+    """Estado vazio acolhedor (foto + marca d'água da rosa dos ventos) para telas sem pendências."""
+    st.markdown(
+        f'<div class="empty-state" style="background-image:url({asset_uri("logo-ink.png")})">'
+        f'<img src="{asset_uri("foto-vazio.jpg")}" alt="">'
+        f'<div><div class="empty-state-title">{escape(title)}</div>'
+        f'<div class="empty-state-text">{escape(message)}</div></div></div>',
         unsafe_allow_html=True,
     )
 
@@ -101,7 +132,7 @@ def top_navigation(groups: dict[str, list[tuple[str, str]]], user_name: str,
     group_items = [(label, items) for label, items in groups.items() if items]
     group_destinations = {destination for _, items in group_items for _, destination in items}
     with st.container(key="top_navigation"):
-        columns = st.columns([1.9, 1.05, *([1.3] * len(primary)), *([1.05] if group_items else []), 1.6],
+        columns = st.columns([2.9, 1.05, *([1.3] * len(primary)), *([1.05] if group_items else []), 1.6],
                              vertical_alignment="center")
         with columns[0]:
             brand_lockup()
@@ -170,3 +201,4 @@ def section_heading(title: str, description: str = "") -> None:
     st.title(title)
     if description:
         st.caption(description)
+    st.markdown('<div class="title-rule"></div>', unsafe_allow_html=True)

@@ -2,7 +2,7 @@ import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from components.layout import configure_page, show_flash, top_navigation
+from components.layout import configure_page, login_hero, login_logo, show_flash, top_navigation
 from components.qr_code import render_qr
 from config import (
     APP_NAME, MODULO_DRE, MODULO_FINANCEIRO, MODULO_INTELIGENCIA,
@@ -22,51 +22,61 @@ from utils.auth_cookie import clear_session_cookie, read_session_cookie, write_s
 from utils.session_state import RESET_SESSION_ON_RERUN, initialize_app_state, persistent_text_input
 
 
+def _login_form(session, login_slot):
+    login_logo()
+    st.title(f"Acesso ao {APP_NAME}")
+    users_count = session.scalar(select(User.id).limit(1))
+    if not users_count:
+        st.subheader("Configuração inicial")
+        st.caption("Crie a conta de administrador para iniciar o ambiente de produção.")
+        username = persistent_text_input("Usuário", key="auth.first_admin.username")
+        full_name = persistent_text_input("Nome completo", key="auth.first_admin.full_name")
+        password = st.text_input("Senha", type="password")
+        confirmation = st.text_input("Confirmar senha", type="password")
+        if st.button("Criar administrador", type="primary", key="auth.first_admin.submit"):
+            if not username or not full_name or len(password) < 12:
+                st.error("Preencha usuário e nome; a senha precisa ter ao menos 12 caracteres.")
+            elif password != confirmation:
+                st.error("As senhas não conferem.")
+            else:
+                try:
+                    create_user(session, username, full_name, password, "ADMINISTRADOR")
+                    st.success("Administrador criado. Faça login para continuar.")
+                    st.rerun()
+                except Exception as error:
+                    session.rollback()
+                    st.error(f"Não foi possível criar a conta: {error}")
+        return False
+    username = persistent_text_input("Usuário", key="auth.username")
+    password = st.text_input("Senha", type="password")
+    if st.button("Entrar", type="primary", width="stretch", key="auth.login.submit"):
+        try:
+            user = authenticate(session, username, password)
+            if user:
+                st.session_state.user_id = user.id
+                headers = getattr(st.context, "headers", None)
+                user_agent = ""
+                if headers is not None:
+                    user_agent = headers.get("User-Agent", "") or headers.get("user-agent", "")
+                session_token = issue_user_session(session, user, user_agent)
+                st.session_state.auth_session_token = session_token
+                write_session_cookie(session_token)
+                login_slot.empty()
+                return True
+            st.error("Usuário ou senha inválidos, ou usuário bloqueado.")
+        except ValueError as error:
+            st.error(str(error))
+    return False
+
+
 def _login(session):
     login_slot = st.empty()
     with login_slot.container():
-        st.title(f"Acesso ao {APP_NAME}")
-        users_count = session.scalar(select(User.id).limit(1))
-        if not users_count:
-            st.subheader("Configuração inicial")
-            st.caption("Crie a conta de administrador para iniciar o ambiente de produção.")
-            username = persistent_text_input("Usuário", key="auth.first_admin.username")
-            full_name = persistent_text_input("Nome completo", key="auth.first_admin.full_name")
-            password = st.text_input("Senha", type="password")
-            confirmation = st.text_input("Confirmar senha", type="password")
-            if st.button("Criar administrador", type="primary", key="auth.first_admin.submit"):
-                if not username or not full_name or len(password) < 12:
-                    st.error("Preencha usuário e nome; a senha precisa ter ao menos 12 caracteres.")
-                elif password != confirmation:
-                    st.error("As senhas não conferem.")
-                else:
-                    try:
-                        create_user(session, username, full_name, password, "ADMINISTRADOR")
-                        st.success("Administrador criado. Faça login para continuar.")
-                        st.rerun()
-                    except Exception as error:
-                        session.rollback()
-                        st.error(f"Não foi possível criar a conta: {error}")
-            return False
-        username = persistent_text_input("Usuário", key="auth.username")
-        password = st.text_input("Senha", type="password")
-        if st.button("Entrar", type="primary", width="stretch", key="auth.login.submit"):
-            try:
-                user = authenticate(session, username, password)
-                if user:
-                    st.session_state.user_id = user.id
-                    headers = getattr(st.context, "headers", None)
-                    user_agent = ""
-                    if headers is not None:
-                        user_agent = headers.get("User-Agent", "") or headers.get("user-agent", "")
-                    session_token = issue_user_session(session, user, user_agent)
-                    st.session_state.auth_session_token = session_token
-                    write_session_cookie(session_token)
-                    login_slot.empty()
-                    return True
-                st.error("Usuário ou senha inválidos, ou usuário bloqueado.")
-            except ValueError as error:
-                st.error(str(error))
+        hero_column, form_column = st.columns([1, 1], gap="large", vertical_alignment="center")
+        with hero_column:
+            login_hero()
+        with form_column:
+            return _login_form(session, login_slot)
     return False
 
 

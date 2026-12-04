@@ -5,9 +5,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 import streamlit as st
 
-from components.layout import section_heading
+from components.layout import asset_uri, section_heading
 from models.entities import CashMovement, CashSession, Order, OrderItem, Payable, Product, Stock
-from services.domain import cash_balance, cmv_for_period, purchase_recommendations, stock_level
+from services.domain import cash_balance, cash_summary, cmv_for_period, purchase_recommendations, stock_level
 from utils.clock import local_now, local_today
 from utils.formatting import currency
 
@@ -36,8 +36,11 @@ def render_operational_home(session: Session, user_name: str, available_pages: S
     with st.container(key="home_actions"):
         intro_column, action_column = st.columns([3, 1], vertical_alignment="center")
         with intro_column:
+            overlay = ("linear-gradient(90deg, #4A3527 0%, #4A3527 34%, rgba(74,53,39,.45) 60%, "
+                       "rgba(74,53,39,.03) 100%)")
             st.markdown(
-                f'<div class="home-intro"><div class="home-eyebrow">Central de operação</div>'
+                f'<div class="home-hero" style="background-image:{overlay},url({asset_uri("foto-banner.jpg")})">'
+                f'<div class="home-eyebrow">Central de operação</div>'
                 f'<div class="home-title">{escape(greeting_text)}</div>'
                 '<div class="home-description">O que você precisa fazer agora?</div></div>',
                 unsafe_allow_html=True,
@@ -68,8 +71,8 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
                         f"Abrir {order_targets[0].lower()}", order_targets[0], False))
     if "Caixa" in available_pages:
         cash = session.scalar(select(CashSession).where(CashSession.is_open.is_(True)))
-        summary.append(("Caixa", currency(cash_balance(session, cash)) if cash else "Fechado",
-                        "Saldo atual do turno" if cash else "Nenhum turno aberto",
+        summary.append(("Caixa", currency(cash_summary(session, cash)["expected_cash"]) if cash else "Fechado",
+                        "Dinheiro na gaveta" if cash else "Nenhum turno aberto",
                         "Ver caixa" if cash else "Abrir caixa", "Caixa", cash is None))
     stock_recommendations = []
     if "Estoque" in available_pages:
