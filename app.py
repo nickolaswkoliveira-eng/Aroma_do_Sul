@@ -19,7 +19,7 @@ from services.auth import (
     revoke_user_session, seed_access_control,
 )
 from utils.auth_cookie import clear_session_cookie, read_session_cookie, write_session_cookie
-from utils.theme import app_is_dark, force_dark, sync_browser_theme
+from utils.theme import app_is_dark, force_dark, reset_query_params, sync_browser_theme
 from utils.session_state import RESET_SESSION_ON_RERUN, initialize_app_state, persistent_text_input, persistent_value
 
 
@@ -86,7 +86,7 @@ def _login(session):
 def _navigate(destination: str) -> None:
     st.session_state.active_page = destination
     if destination == "Início":
-        st.query_params.clear()
+        reset_query_params()
     else:
         st.query_params["pagina"] = destination
 
@@ -102,7 +102,7 @@ def _logout() -> None:
     st.session_state.pop("user_id", None)
     st.session_state.pop("auth_session_token", None)
     st.session_state[RESET_SESSION_ON_RERUN] = True
-    st.query_params.clear()
+    reset_query_params()
 
 
 @st.cache_resource(ttl=60, show_spinner=False)
@@ -229,11 +229,11 @@ def main() -> None:
             if requested_page in visible:
                 st.session_state.active_page = requested_page
             elif requested_page:
-                st.query_params.clear()
+                reset_query_params()
         selected = st.session_state.active_page
         if selected != "Início" and selected not in visible:
             st.session_state.active_page = "Início"
-            st.query_params.clear()
+            reset_query_params()
             st.rerun()
         top_navigation(
             groups,

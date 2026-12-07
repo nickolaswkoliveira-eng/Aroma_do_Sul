@@ -1,8 +1,12 @@
 """Tema claro/escuro do app.
 
-A preferência fica num cookie (o servidor lê para escolher o CSS) e é espelhada na chave do localStorage em que o
-Streamlit guarda o tema nativo, para tabelas, menus e calendários acompanharem. O tema nativo só é relido ao carregar
-a página; por isso trocar de tema recarrega o app.
+A preferência é guardada no parâmetro de URL `tema` (lido e escrito só pelo servidor, sem JavaScript), por isso
+funciona de forma confiável tanto local quanto em hospedagens como o Streamlit Community Cloud. Um cookie é mantido
+como memória auxiliar entre visitas (quando o navegador já guardou um valor de uma troca anterior), e é espelhado,
+de forma best-effort, na chave do localStorage em que o Streamlit guarda o tema nativo, para tabelas, menus e
+calendários acompanharem. Essa sincronização via JavaScript depende de o navegador/hospedagem permitir o truque de
+`unsafe_allow_javascript`; em plataformas que bloqueiam isso (ex.: Streamlit Community Cloud), ela é ignorada
+silenciosamente e o tema do app continua funcionando normalmente através do parâmetro de URL.
 """
 from __future__ import annotations
 
@@ -11,18 +15,28 @@ import json
 import streamlit as st
 
 THEME_COOKIE = "cafe_tema"
+THEME_QUERY_PARAM = "tema"
 AUTO, LIGHT, DARK = "Automático", "Claro", "Escuro"
 THEME_OPTIONS = (AUTO, LIGHT, DARK)
 DEFAULT_THEME = DARK
 _COOKIE_VALUES = {AUTO: "auto", LIGHT: "claro", DARK: "escuro"}
 _NATIVE_NAMES = {AUTO: "System", LIGHT: "Light", DARK: "Dark"}  # valores que o Streamlit grava no localStorage
-_REQUEST_KEY = "_theme_request"
 _FORCE_DARK_KEY = "_theme_force_dark"
 
 
 def theme_preference() -> str:
-    saved = st.context.cookies.get(THEME_COOKIE)
+    from_query = st.query_params.get(THEME_QUERY_PARAM)
+    from_cookie = st.context.cookies.get(THEME_COOKIE)
+    saved = from_query or from_cookie
     return next((name for name, value in _COOKIE_VALUES.items() if value == saved), DEFAULT_THEME)
+
+
+def reset_query_params(keep_theme: bool = True) -> None:
+    """Limpa os parâmetros da URL (navegação/logout) preservando a preferência de tema, se houver."""
+    current = st.query_params.get(THEME_QUERY_PARAM) if keep_theme else None
+    st.query_params.clear()
+    if current:
+        st.query_params[THEME_QUERY_PARAM] = current
 
 
 def app_is_dark() -> bool:
@@ -43,27 +57,35 @@ def is_dark() -> bool:
 
 
 def request_theme(preference: str) -> None:
+    """Aplica a preferência imediatamente pela URL (fonte confiável e lida só no servidor)."""
     if preference in THEME_OPTIONS:
-        st.session_state[_REQUEST_KEY] = preference
+        st.query_params[THEME_QUERY_PARAM] = _COOKIE_VALUES[preference]
 
 
 def sync_browser_theme() -> None:
-    """Grava a preferência no navegador e recarrega só quando o tema nativo estiver diferente dela."""
-    requested = st.session_state.pop(_REQUEST_KEY, None)
-    preference = requested or theme_preference()
+    """Espelha a preferência no cookie/localStorage do navegador, só por conveniência (nunca é exigido).
+
+    O tema do app já fica correto via parâmetro de URL, lido inteiramente no servidor. Este script só tenta manter
+    uma memória entre visitas (cookie) e deixar os widgets nativos do Streamlit (tabelas, menus, calendários)
+    acompanhando o tema. Se o navegador ou a hospedagem bloquearem a execução do script (ex.: Streamlit Community
+    Cloud), o try/catch ignora o erro silenciosamente e o app continua funcionando normalmente.
+    """
+    preference = theme_preference()
     script = """
     <script>(function () {
       try {
         const key = "stActiveTheme-" + window.location.pathname + "-v2", want = JSON.stringify(%(native)s);
         const secure = window.location.protocol === "https:" ? "; Secure" : "";
-        if (%(requested)s) document.cookie = "%(cookie)s=%(value)s; Path=/; Max-Age=31536000; SameSite=Lax" + secure;
+        document.cookie = "%(cookie)s=%(value)s; Path=/; Max-Age=31536000; SameSite=Lax" + secure;
         const changed = window.localStorage.getItem(key) !== want;
-        if (changed) window.localStorage.setItem(key, want);
-        if ((changed && window.localStorage.getItem(key) === want) || %(requested)s) window.location.reload();
+        if (changed) {
+          window.localStorage.setItem(key, want);
+          if (window.localStorage.getItem(key) === want) window.location.reload();
+        }
       } catch (error) { /* navegador sem armazenamento: mantém o tema nativo atual */ }
     })();</script>
     """ % {
         "native": json.dumps(_NATIVE_NAMES[preference]), "cookie": THEME_COOKIE,
-        "value": _COOKIE_VALUES[preference], "requested": "true" if requested else "false",
+        "value": _COOKIE_VALUES[preference],
     }
     st.html(script, unsafe_allow_javascript=True)
