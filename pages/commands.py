@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 import streamlit as st
 
 from components.layout import confirm_action, flash, metric_card, section_heading
+from components.order_actions import cancel_button, render_cancel_dialog
 from models.entities import CashSession, Comanda, ComandaOrder, Customer, Order, OrderItem, Product
 from services.domain import (
     PAYMENT_METHODS, apply_comanda_discount, assign_comanda_table, close_comanda,
@@ -241,6 +242,7 @@ def render(
     can_add: bool = False,
     can_close: bool = False,
 ) -> None:
+    render_cancel_dialog()
     section_heading("Comandas", "Mapa de mesas, atendimentos abertos e cobrança no caixa")
     tables_total = table_count(session)
     open_comandas = session.scalars(
@@ -373,7 +375,10 @@ def render(
             if balance["discount"] > 0 or balance["paid"] > 0:
                 st.caption(f"Falta pagar {currency(balance['remaining'])}")
             for order in comanda_orders:
-                st.markdown(f"**Pedido #{order.id} · {order.status}**")
+                order_column, cancel_column = st.columns([4, 1], vertical_alignment="center")
+                order_column.markdown(f"**Pedido #{order.id} · {order.status}**")
+                with cancel_column:
+                    cancel_button(order, key=f"commands.cancel.{order.id}", label="Cancelar")
                 items = items_by_order.get(order.id, [])
                 for item in items:
                     product = products_by_id.get(item.product_id)

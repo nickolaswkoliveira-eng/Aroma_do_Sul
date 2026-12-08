@@ -1,6 +1,8 @@
+from collections import Counter
 from dataclasses import dataclass
 from datetime import timedelta
 from html import escape
+from time import monotonic
 
 from sqlalchemy import select
 import streamlit as st
@@ -8,12 +10,15 @@ import streamlit.components.v1 as components
 
 from components.icons import svg_icon
 from components.layout import empty_state, flash, section_heading
+from components.order_actions import cancel_button, render_cancel_dialog
 from database.connection import get_session
 from models.entities import Customer, Order, OrderItem, OrderItemAddon, Product
-from services.domain import update_order_status
+from services.domain import UNDO_WINDOW_SECONDS, undo_order_status, update_order_status
 from services.stations import resolve_station_name, station_names
 from utils.clock import day_range, local_now, local_today
-from utils.session_state import persistent_segmented_control, persistent_toggle
+from utils.session_state import (
+    persist_value, persistent_segmented_control, persistent_toggle, persistent_value,
+)
 from utils.theme import app_is_dark
 
 TV_MODE_STYLE = """
@@ -42,6 +47,9 @@ BUTTON_LABEL = {"Em preparo": "▶  Iniciar preparo", "Pronto": "✔  Pedido pro
 FLASH_ICON = {"Em preparo": ":material/local_fire_department:", "Pronto": ":material/check_circle:", "Entregue": ":material/inventory_2:", "Finalizado": ":material/flag:"}
 BOARD_COLUMNS = ("Recebido", "Em preparo", "Pronto")
 ALL_STATIONS = "Todas"
+UNDOABLE = ("Em preparo", "Pronto", "Entregue")   # "Finalizado" já entrou na comanda: não tem desfazer
+UNDO_KEY = "kitchen.undo"
+TO_PRODUCE = ("Recebido", "Em preparo")
 
 
 @dataclass(frozen=True)
@@ -179,8 +187,29 @@ def _announce_new_orders(active: list[Order]) -> None:
     if not new_ids:
         return
     st.toast("Novo pedido na fila: " + ", ".join(f"#{order_id}" for order_id in new_ids), icon=":material/notifications_active:")
-    if st.session_state.get("kitchen.sound", True):
+    if _preference("kitchen.sound", True):
         components.html(BEEP_SCRIPT.format(nonce=local_now().isoformat()), height=0)
+
+
+def all_day_counts(orders: list[Order], lines_by_order: dict[int, list[Line]],
+                   station: str = ALL_STATIONS) -> list[tuple[str, int]]:
+    """Contagem "all-day": total de cada item a produzir (Recebido + Em preparo), do maior para o menor."""
+    counts: Counter[str] = Counter()
+    for order in orders:
+        if order.status not in TO_PRODUCE:
+            continue
+        for line in lines_by_order.get(order.id, []):
+            if line.prepared and station in (ALL_STATIONS, line.station):
+                counts[line.name] += line.quantity
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
+
+def _all_day_markup(orders: list[Order], lines_by_order: dict[int, list[Line]], station: str) -> str:
+    counts = all_day_counts(orders, lines_by_order, station)
+    if not counts:
+        return ""
+    chips = "".join(f'<span class="kstat"><b>{quantity}×</b> {escape(name)}</span>' for name, quantity in counts)
+    return f'<div class="kstats kstats--allday"><span class="kstat-label">A produzir</span>{chips}</div>'
 
 
 def _stats_markup(session, now, today) -> tuple[str, float]:
@@ -216,9 +245,42 @@ def _render_order_card(session, order: Order, lines: list[Line], customer: str, 
             try:
                 update_order_status(session, order, next_status, responsible)
                 flash(f"Pedido #{order.id}: {next_status}", FLASH_ICON.get(next_status, ":material/check_circle:"))
+                if next_status in UNDOABLE:
+                    st.session_state[UNDO_KEY] = (order.id, next_status, monotonic())
                 st.rerun()
             except ValueError as error:
                 st.error(str(error))
+        undo_column, cancel_column = st.columns(2)
+        with undo_column:
+            _undo_button(session, order, responsible, context)
+        with cancel_column:
+            cancel_button(order, key=f"kitchen.cancel.{order.id}.{context}", label="Cancelar")
+
+
+def _pending_undo(order: Order) -> bool:
+    pending = st.session_state.get(UNDO_KEY)
+    if not pending:
+        return False
+    order_id, status, moment = pending
+    if monotonic() - moment > UNDO_WINDOW_SECONDS:
+        st.session_state.pop(UNDO_KEY, None)
+        return False
+    return order_id == order.id and status == order.status
+
+
+def _undo_button(session, order: Order, responsible: str, context: str) -> None:
+    """"↶ Desfazer" aparece só no cartão que acabou de avançar, por até UNDO_WINDOW_SECONDS."""
+    if not _pending_undo(order):
+        return
+    if st.button("Desfazer", key=f"kitchen.undo.{order.id}.{context}", type="tertiary", icon=":material/undo:",
+                 help=f"Voltar a etapa anterior (até {UNDO_WINDOW_SECONDS} s após o toque)"):
+        st.session_state.pop(UNDO_KEY, None)
+        try:
+            previous = undo_order_status(session, order, order.status, responsible)
+            flash(f"Pedido #{order.id} voltou para {previous}", ":material/undo:")
+        except ValueError as error:
+            flash(f"Pedido #{order.id}: {error}", ":material/error:")
+        st.rerun()
 
 
 def _render_queue_content(session, responsible: str, station: str = ALL_STATIONS,
@@ -246,6 +308,9 @@ def _render_queue_content(session, responsible: str, station: str = ALL_STATIONS
                    for line in lines_by_order.get(order.id, []))
 
     board = [order for order in active if belongs(order)]
+    all_day = _all_day_markup(board, lines_by_order, station)
+    if all_day:
+        st.markdown(all_day, unsafe_allow_html=True)
     columns = st.columns(len(BOARD_COLUMNS))
     for column, status in zip(columns, BOARD_COLUMNS):
         orders = [order for order in board if order.status == status]
@@ -316,23 +381,51 @@ def _render_compact_status_live() -> None:
         session.close()
 
 
-def render(session) -> None:
-    if st.query_params.get("acesso") == "atendimento":
-        st.title("Status dos pedidos")
-        _render_compact_status_live()
-        return
-    tv_mode = persistent_toggle("Modo TV", key="kitchen.tv_mode", default=False)
+def _preference(key: str, default):
+    """Preferência da tela mesmo quando o toggle não foi desenhado neste rerun (Modo TV)."""
+    return st.session_state.get(key, persistent_value(key, default))
+
+
+def _leave_tv_mode() -> None:
+    st.session_state["kitchen.tv_mode"] = False
+    persist_value("kitchen.tv_mode", False)
+
+
+def _render_preferences() -> bool:
+    """Ajustes da tela agrupados num só menu; no Modo TV o menu some e fica só "Sair do Modo TV"."""
+    persistent_toggle("Modo TV", key="kitchen.tv_mode", default=False,
+                      help="Tela cheia para TV ou tablet fixo: letras maiores e sem a barra de navegação.")
     live_refresh = persistent_toggle("Atualizar automaticamente (8s)", key="kitchen.live_refresh", default=True)
     persistent_toggle("Aviso sonoro de pedido novo", key="kitchen.sound", default=True,
                       help="Toca um sinal quando chega pedido. O navegador só libera o som depois de um clique na página.")
     if not app_is_dark():
         persistent_toggle("Manter a cozinha no tema escuro", key="kitchen.dark", default=True)
+    return live_refresh
+
+
+def render(session) -> None:
+    if st.query_params.get("acesso") == "atendimento":
+        st.title("Status dos pedidos")
+        _render_compact_status_live()
+        return
+    render_cancel_dialog()
+    tv_mode = bool(_preference("kitchen.tv_mode", False))
     if tv_mode:
-        st.title("Modo TV · Fila da cozinha")
-        st.caption("Acompanhamento ampliado · atualização automática a cada 8 segundos")
+        # No Modo TV o toggle não é desenhado; manter a chave evita que o Streamlit a descarte no fim do rerun.
+        st.session_state["kitchen.tv_mode"] = True
+        title_column, exit_column = st.columns([5, 1], vertical_alignment="center")
+        title_column.title("Modo TV · Fila da cozinha")
+        title_column.caption("Acompanhamento ampliado · atualização automática a cada 8 segundos")
+        exit_column.button("Sair do Modo TV", key="kitchen.tv_exit", icon=":material/close_fullscreen:",
+                           on_click=_leave_tv_mode, width="stretch")
         st.markdown(TV_MODE_STYLE, unsafe_allow_html=True)
+        live_refresh = bool(_preference("kitchen.live_refresh", True))
     else:
-        section_heading("Cozinha", "Fila de produção em tempo real")
+        title_column, prefs_column = st.columns([5, 1], vertical_alignment="bottom")
+        with title_column:
+            section_heading("Cozinha", "Fila de produção em tempo real")
+        with prefs_column, st.popover("Preferências", icon=":material/tune:", use_container_width=True):
+            live_refresh = _render_preferences()
     names, _ = station_names(session)
     station = ALL_STATIONS
     if len(names) > 1:

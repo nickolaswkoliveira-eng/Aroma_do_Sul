@@ -444,17 +444,53 @@ def update_order_status(session: Session, order: Order, new_status: str,
 
 
 _NEXT_STATUS = {"Recebido": "Em preparo", "Em preparo": "Pronto", "Pronto": "Entregue", "Entregue": "Finalizado"}
+# Desfazer só vale para etapas sem efeito fora do pedido. "Finalizado" já entrou na comanda: não volta.
+_PREVIOUS_STATUS = {"Em preparo": "Recebido", "Pronto": "Em preparo", "Entregue": "Pronto"}
+_STATUS_TIMESTAMP = {"Em preparo": "started_at", "Pronto": "ready_at", "Entregue": "delivered_at"}
+UNDO_WINDOW_SECONDS = 10
 
 
-def _consume_prepared_items(session: Session, order: Order, responsible: str) -> None:
+@_track_demo_mutations
+def undo_order_status(session: Session, order: Order, expected_status: str,
+                      responsible: str = "SISTEMA_HOMOLOGACAO", window_seconds: int = UNDO_WINDOW_SECONDS) -> str:
+    """Volta o pedido uma etapa, se ele ainda está em expected_status e o avanço foi há até window_seconds.
+
+    Voltar de "Em preparo" devolve ao estoque o que a baixa do preparo consumiu; o próximo avanço baixa de novo.
+    """
+    locked_order = _lock_order(session, order.id)
+    previous = _PREVIOUS_STATUS.get(locked_order.status)
+    if locked_order.status != expected_status or previous is None:
+        raise ValueError("O pedido já mudou de etapa; não dá mais para desfazer.")
+    moment = getattr(locked_order, _STATUS_TIMESTAMP[locked_order.status])
+    if moment is None or (local_now() - moment).total_seconds() > window_seconds:
+        raise ValueError("O prazo para desfazer terminou.")
+    if locked_order.status == "Em preparo":
+        _return_prepared_items(session, locked_order, responsible)
+    setattr(locked_order, _STATUS_TIMESTAMP[locked_order.status], None)
+    locked_order.status = previous
+    audit(session, "Status do pedido desfeito", f"Pedido #{locked_order.id}: voltou para {previous}", responsible)
+    session.commit()
+    return previous
+
+
+def _prepared_requirements(session: Session, order: Order) -> dict[int, float]:
     rows = session.execute(
         select(OrderItem.product_id, func.sum(OrderItem.quantity))
         .where(OrderItem.order_id == order.id, OrderItem.requires_preparation.is_(True))
         .group_by(OrderItem.product_id)
     ).all()
-    required_stock = _merge_requirements(
+    return _merge_requirements(
         _stock_requirements(session, {product_id: int(quantity) for product_id, quantity in rows}),
         _addon_requirements(session, _order_addon_quantities(session, order.id, prepared=True)))
+
+
+def _return_prepared_items(session: Session, order: Order, responsible: str) -> None:
+    _return_stock(session, _prepared_requirements(session, order),
+                  f"Preparo desfeito do pedido #{order.id}", responsible)
+
+
+def _consume_prepared_items(session: Session, order: Order, responsible: str) -> None:
+    required_stock = _prepared_requirements(session, order)
     locked = _lock_and_validate_stock(session, required_stock)
     _consume_order_stock(session, locked, required_stock, order.id, responsible, "Baixa do pedido")
 

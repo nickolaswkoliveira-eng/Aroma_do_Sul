@@ -73,11 +73,15 @@ class AppStateTests(unittest.TestCase):
         metric_labels = [metric.label for metric in app.metric]
         self.assertEqual(
             metric_labels,
-            ["Vendas hoje", "Pedidos em andamento", "Caixa", "Estoque crítico"],
+            ["Recebido hoje", "Pedidos em andamento", "Caixa", "Estoque crítico"],
         )
         visible_text = "\n".join(element.value for element in app.markdown)
         section_titles = [element.value for element in app.subheader]
         self.assertIn("Central de operação", visible_text)
+        self.assertIn('<div class="home-ambient">', visible_text)          # vapor de fundo: só no Início
+        app.session_state["active_page"] = "Cozinha"
+        app.run()
+        self.assertNotIn('<div class="home-ambient">', "\n".join(element.value for element in app.markdown))
         self.assertIn("Resumo rápido", section_titles)
         self.assertEqual(len(app.exception), 0)
 
@@ -162,6 +166,14 @@ class AppStateTests(unittest.TestCase):
         self.assertTrue(any(
             "st-key-top_navigation_mobile" in element.value for element in app.markdown
         ))
+        # No Modo TV as preferências somem; sobra só o botão de sair.
+        toggle_keys = {toggle.key for toggle in app.toggle}
+        self.assertNotIn("kitchen.sound", toggle_keys)
+        app.run()                                            # continua no Modo TV no rerun seguinte
+        self.assertTrue(any(title.value.startswith("Modo TV") for title in app.title))
+        app.button(key="kitchen.tv_exit").click().run()
+        self.assertFalse(app.session_state["kitchen.tv_mode"])
+        self.assertIn("kitchen.sound", {toggle.key for toggle in app.toggle})
         self.assertEqual(len(app.exception), 0)
 
 

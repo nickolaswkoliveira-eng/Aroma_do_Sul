@@ -18,11 +18,12 @@ from services.domain import cmv_for_period, product_unit_costs, purchase_recomme
 from utils.clock import day_range, local_today
 from utils.formatting import currency, date_only, date_time
 from utils.palette import chart_colors, chart_scale
+from utils.revenue_labels import SOLD_LABEL
 from utils.session_state import persistent_date_input, persistent_segmented_control
 
 REPORTS = ["Vendas", "Produtos", "Horários", "Caixa", "Estoque", "Financeiro", "DRE"]
 REPORT_INFO = {
-    "Vendas": (":material/bar_chart:", "Faturamento, ticket médio, formas de pagamento e comandas fechadas."),
+    "Vendas": (":material/bar_chart:", "Total vendido, ticket médio, formas de pagamento e comandas fechadas."),
     "Produtos": (":material/coffee:", "Ranking, margem, classificação ABC e participação nas vendas."),
     "Horários": (":material/schedule:", "Mapa de calor de pedidos por dia da semana e hora."),
     "Caixa": (":material/receipt_long:", "Turnos, entradas e saídas registrados."),
@@ -338,7 +339,8 @@ def _sales_report(session: Session, basic: bool = False) -> None:
     discount = summary.get("discount", 0.0)
 
     cards = [
-        ("Faturamento", currency(revenue), "Soma dos pedidos do período", _trend(revenue, previous_revenue)),
+        (SOLD_LABEL, currency(revenue), "Pedidos do período · não é o recebido no caixa",
+         _trend(revenue, previous_revenue)),
         ("Descontos", currency(discount), "Concedidos nas comandas fechadas", ""),
         ("Ticket médio", currency(average), "Por pedido registrado", _trend(average, previous_average)),
         ("Pedidos", str(len(orders)), "No período", _trend(len(orders), previous_count)),
@@ -366,10 +368,10 @@ def _sales_report(session: Session, basic: bool = False) -> None:
             st.info("Sem recebimentos registrados no período.")
     elif labels:
         series = list(accumulate(values)) if view == "Acumulado" else values
-        frame = pd.DataFrame({"Período": labels, "Faturamento": series})
-        chart = px.area(frame, x="Período", y="Faturamento", markers=True, color_discrete_sequence=chart_colors()) \
+        frame = pd.DataFrame({"Período": labels, SOLD_LABEL: series})
+        chart = px.area(frame, x="Período", y=SOLD_LABEL, markers=True, color_discrete_sequence=chart_colors()) \
             if view == "Acumulado" else \
-            px.line(frame, x="Período", y="Faturamento", markers=True, color_discrete_sequence=chart_colors())
+            px.line(frame, x="Período", y=SOLD_LABEL, markers=True, color_discrete_sequence=chart_colors())
         if len(labels) == 1:
             chart.update_traces(text=[currency(series[0])], texttemplate="%{text}", textposition="top center")
         chart.update_layout(height=360, xaxis={"type": "category", "categoryorder": "array", "categoryarray": labels})

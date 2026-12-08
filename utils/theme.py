@@ -56,10 +56,20 @@ def is_dark() -> bool:
     return bool(st.session_state.get(_FORCE_DARK_KEY)) or app_is_dark()
 
 
+THEME_CHANGED_KEY = "_theme_changed"
+# Fundo de cada tema (expressão JS), para a transição; o automático segue o sistema operacional.
+_VEIL_COLORS = {
+    AUTO: "(window.matchMedia('(prefers-color-scheme: light)').matches ? '#F7F4EF' : '#1E1712')",
+    LIGHT: "'#F7F4EF'", DARK: "'#1E1712'",
+}
+
+
 def request_theme(preference: str) -> None:
     """Aplica a preferência imediatamente pela URL (fonte confiável e lida só no servidor)."""
     if preference in THEME_OPTIONS:
         st.query_params[THEME_QUERY_PARAM] = _COOKIE_VALUES[preference]
+        # O app regrava o cookie de login neste rerun: a página vai recarregar logo em seguida.
+        st.session_state[THEME_CHANGED_KEY] = True
 
 
 def sync_browser_theme() -> None:
@@ -80,12 +90,25 @@ def sync_browser_theme() -> None:
         const changed = window.localStorage.getItem(key) !== want;
         if (changed) {
           window.localStorage.setItem(key, want);
-          if (window.localStorage.getItem(key) === want) window.location.reload();
+          if (window.localStorage.getItem(key) !== want) return;
+          // Recarregar é o único jeito de o tema nativo (tabelas, menus) mudar. Para não parecer travado,
+          // um véu na cor do novo tema cobre a tela em fade, e o reload espera os outros scripts deste
+          // rerun (como o do cookie de login) terminarem.
+          if (!document.getElementById("theme-veil")) {
+            const veil = document.createElement("div");
+            veil.id = "theme-veil";
+            veil.style.cssText = "position:fixed;inset:0;z-index:2147483647;opacity:0;" +
+              "transition:opacity .18s ease;pointer-events:all";
+            veil.style.background = %(veil)s;
+            document.body.appendChild(veil);
+            requestAnimationFrame(() => { veil.style.opacity = "1"; });
+          }
+          setTimeout(() => window.location.reload(), 260);
         }
       } catch (error) { /* navegador sem armazenamento: mantém o tema nativo atual */ }
     })();</script>
     """ % {
         "native": json.dumps(_NATIVE_NAMES[preference]), "cookie": THEME_COOKIE,
-        "value": _COOKIE_VALUES[preference],
+        "value": _COOKIE_VALUES[preference], "veil": _VEIL_COLORS[preference],
     }
     st.html(script, unsafe_allow_javascript=True)

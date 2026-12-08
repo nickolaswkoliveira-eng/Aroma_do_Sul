@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 from pandas.io.formats.style import Styler
 
-from components.layout import flash, metric_card, section_heading, show_flash
+from components.layout import confirm_action, flash, metric_card, section_heading, show_flash
 from database.connection import get_session
 from models.entities import Addon, Category, Product, Purchase, RecipeItem, Stock, StockMovement
 from services.stations import station_names
@@ -77,10 +77,21 @@ def _render_recipe_content(session: Session) -> None:
             first.warning(f"{ingredient.name} é preparado na hora e não tem estoque próprio: enquanto estiver "
                           "nesta ficha, a venda será recusada. Remova e use os insumos dele.")
         if second.button("Remover", key=f"remove_recipe_{recipe.id}"):
-            audit(session, "Item removido da ficha técnica", f"{sold_product.name} · {ingredient.name}", responsible)
-            session.delete(recipe)
-            session.commit()
-            st.rerun(scope="fragment")
+            def _remove(recipe_id=recipe.id, product_name=sold_product.name, ingredient_name=ingredient.name) -> None:
+                target = session.get(RecipeItem, recipe_id)
+                if target is None:
+                    raise ValueError("Este ingrediente já foi removido da ficha.")
+                audit(session, "Item removido da ficha técnica", f"{product_name} · {ingredient_name}", responsible)
+                session.delete(target)
+                session.commit()
+                flash(f"{ingredient_name} removido da ficha de {product_name}.", ":material/delete:")
+
+            confirm_action(
+                f"inventory.recipe.remove.{recipe.id}", "Remover ingrediente da ficha?",
+                f"{quantity(recipe.quantity)} {ingredient.unit} de {ingredient.name} deixa de ser baixado a cada "
+                f"{sold_product.name} vendido, e o custo estimado do produto muda.",
+                _remove, confirm_label="Remover",
+            )
     if shown:
         st.caption(f"Custo estimado por unidade: {currency(recipe_cost)} · preço de venda: {currency(sold_product.sale_price)}")
     else:

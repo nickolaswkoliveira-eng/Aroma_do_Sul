@@ -6,15 +6,22 @@ from sqlalchemy.orm import Session
 import streamlit as st
 
 from components.charts import meter_html, sparkline_svg
-from components.layout import asset_uri, section_heading, steam_particles
+from components.layout import asset_uri, home_ambient, section_heading, steam_particles
 from models.entities import CashMovement, CashSession, Order, OrderItem, Payable, Product, Stock
 from services.domain import cash_balance, cash_summary, cmv_for_period, purchase_recommendations, stock_level
 from utils.clock import day_range, local_now, local_today
 from utils.formatting import currency
+from utils.revenue_labels import RECEIVED_HELP, RECEIVED_LABEL
 
 
 SALE_METHODS = ("Dinheiro", "Pix", "Crédito", "Débito")
 DEFAULT_PRODUCTION_MINUTES = 15
+
+
+def trend_delta(change: float, comparison: str) -> str:
+    """Delta para st.metric. O Streamlit só pinta de vermelho (seta para baixo) o texto que começa com "-";
+    por isso o sinal vai na frente, e a seta fica por conta dele (antes "↓ 12%" aparecia verde)."""
+    return f"{change:+.0%} {comparison}"
 
 
 def _sales_by_day(session: Session, start: date, end: date) -> list[float]:
@@ -55,6 +62,7 @@ def render_operational_home(session: Session, user_name: str, available_pages: S
     greeting = "Bom dia" if hour < 12 else "Boa tarde" if hour < 18 else "Boa noite"
     first_name = user_name.split()[0] if user_name and user_name != "Homologação" else ""
     greeting_text = f"{greeting}, {first_name}." if first_name else f"{greeting}."
+    home_ambient()
     # A navegação principal já está na barra superior; a home só destaca a ação mais frequente.
     with st.container(key="home_actions"):
         intro_column, action_column = st.columns([3, 1], vertical_alignment="center")
@@ -87,9 +95,9 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
         week = _sales_by_day(session, today - timedelta(days=6), today)  # 1 consulta (antes: 7)
         revenue = week[-1]
         destination = "Visão geral" if "Visão geral" in available_pages else "Relatórios"
-        summary.append(("Vendas hoje", currency(revenue), "Total recebido no caixa por comandas",
+        summary.append((RECEIVED_LABEL, currency(revenue), RECEIVED_HELP,
                         "Ver indicadores", destination, False))
-        extras["Vendas hoje"] = (sparkline_svg(week, "sales", "últimos 7 dias")
+        extras[RECEIVED_LABEL] = (sparkline_svg(week, "sales", "últimos 7 dias")
                                  or '<div class="kpi-spark kpi-spark--empty"><span class="kpi-spark-label">sem vendas nos últimos 7 dias</span></div>')
     active_orders = session.scalar(select(func.count(Order.id)).where(
         Order.status.in_(("Recebido", "Em preparo")))) or 0
@@ -165,17 +173,14 @@ def render(session: Session) -> None:
     revenue_trend = ""
     average_day = sum(history[:-1]) / 7
     if average_day:
-        change = (float(revenue) - average_day) / average_day
-        revenue_trend = f"{'↑' if change >= 0 else '↓'} {abs(change):.0%} vs média de 7 dias"
+        revenue_trend = trend_delta((float(revenue) - average_day) / average_day, "vs média de 7 dias")
     elif yesterday_revenue:
-        change = (float(revenue) - float(yesterday_revenue)) / float(yesterday_revenue)
-        revenue_trend = f"{'↑' if change >= 0 else '↓'} {abs(change):.0%} vs ontem"
+        revenue_trend = trend_delta((float(revenue) - float(yesterday_revenue)) / float(yesterday_revenue), "vs ontem")
     completed_trend = ""
     if yesterday_completed:
-        change = (completed - yesterday_completed) / yesterday_completed
-        completed_trend = f"{'↑' if change >= 0 else '↓'} {abs(change):.0%} vs ontem"
+        completed_trend = trend_delta((completed - yesterday_completed) / yesterday_completed, "vs ontem")
     values = [
-        ("Faturamento", currency(float(revenue)), "Hoje", revenue_trend),
+        (RECEIVED_LABEL, currency(float(revenue)), RECEIVED_HELP, revenue_trend),
         ("Pedidos ativos", str(in_progress), f"{waiting} aguardando preparo", ""),
         ("Pedidos concluídos", str(completed), "Hoje", completed_trend),
         ("Caixa", "Aberto" if cash else "Fechado", f"{currency(cash_balance(session, cash))} hoje" if cash else "Nenhum turno aberto", ""),

@@ -2,7 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 import streamlit as st
 
-from components.layout import flash, section_heading
+from components.layout import confirm_action, flash, section_heading
 from models.entities import Role, User
 from services.auth import ADMIN_ROLE, create_user, reset_user_password, update_user_access
 from utils.session_state import persistent_selectbox, persistent_text_input
@@ -28,6 +28,17 @@ def _render_new_user(session: Session, roles_by_id: dict[int, Role]) -> None:
             st.error(str(error))
 
 
+def _set_active(session: Session, user: User, active: bool) -> None:
+    try:
+        update_user_access(session, user, active=active, responsible=_acting_user(),
+                           acting_user_id=st.session_state.get("user_id"))
+    except ValueError:
+        session.rollback()
+        raise
+    flash(f"{user.full_name} bloqueado e desconectado." if not active else f"{user.full_name} ativado.",
+          ":material/block:" if not active else ":material/check_circle:")
+
+
 def _render_user(session: Session, user: User, roles_by_id: dict[int, Role]) -> None:
     with st.container(border=True):
         role_name = roles_by_id[user.role_id].name if user.role_id in roles_by_id else "Sem perfil"
@@ -46,10 +57,16 @@ def _render_user(session: Session, user: User, roles_by_id: dict[int, Role]) -> 
                 flash("Perfil atualizado.")
                 st.rerun()
             if status_column.button("Bloquear" if user.active else "Ativar", key=f"active_{user.id}"):
-                update_user_access(session, user, active=not user.active, responsible=_acting_user(),
-                                   acting_user_id=st.session_state.get("user_id"))
-                flash("Usuário bloqueado e desconectado." if user.active is False else "Usuário ativado.")
-                st.rerun()
+                if user.active:
+                    confirm_action(
+                        f"users.block.{user.id}", "Bloquear usuário?",
+                        f"{user.full_name} ({user.username}) será desconectado agora de todos os aparelhos e não "
+                        "conseguirá entrar até ser ativado de novo.",
+                        lambda target=user: _set_active(session, target, False), confirm_label="Bloquear",
+                    )
+                else:
+                    _set_active(session, user, True)
+                    st.rerun()
             if new_password and st.button("Aplicar reset de senha", key=f"reset_{user.id}"):
                 reset_user_password(session, user, new_password, _acting_user())
                 flash("Senha redefinida. As sessões abertas desse usuário foram encerradas.")

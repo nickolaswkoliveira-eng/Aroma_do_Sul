@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from components.layout import flash, metric_card, section_heading
+from components.layout import confirm_action, flash, metric_card, section_heading
 from components.charts import apply_chart_theme
 from models.entities import CashSession, Order, Payable, Receivable
 from services.domain import (
@@ -20,6 +20,11 @@ from utils.session_state import (
     persistent_selectbox, persistent_text_input,
 )
 from utils.palette import chart_colors
+from utils.revenue_labels import SOLD_HELP, SOLD_LABEL
+
+
+def _acting_user() -> str:
+    return st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
 
 
 def render(session: Session) -> None:
@@ -52,9 +57,10 @@ def render(session: Session) -> None:
             labels = [(today - timedelta(days=offset)).isoformat() for offset in range(29, -1, -1)]
             frame = pd.DataFrame({
                 "Dia": labels,
-                "Receita": [by_day.get(label, 0.0) for label in labels],
+                SOLD_LABEL: [by_day.get(label, 0.0) for label in labels],
             })
-            figure = px.line(frame, x="Dia", y="Receita", markers=True, color_discrete_sequence=chart_colors())
+            st.markdown(f"**{SOLD_LABEL} por dia · últimos 30 dias**", help=SOLD_HELP)
+            figure = px.line(frame, x="Dia", y=SOLD_LABEL, markers=True, color_discrete_sequence=chart_colors())
             figure.update_layout(height=280, margin=dict(l=0, r=0, t=8, b=0), xaxis={"type": "category"})
             apply_chart_theme(figure)
             st.plotly_chart(figure, width="stretch")
@@ -95,14 +101,16 @@ def render(session: Session) -> None:
             cols[0].write(f"{row.description} · {row.category}")
             cols[1].write(f"{date_only(row.due_date)} · {currency(row.amount)} · {row.status}")
             if row.status != "Pago" and cols[2].button("Marcar pago", key=f"paid_{row.id}"):
-                try:
-                    mark_payable_paid(
-                        session, row,
-                        st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
-                    )
-                    st.rerun()
-                except (ValueError, SQLAlchemyError) as error:
-                    st.error(str(error))
+                def _pay(payable=row) -> None:
+                    mark_payable_paid(session, payable, _acting_user())
+                    flash(f"Conta paga: {payable.description} · {currency(payable.amount)}", ":material/paid:")
+
+                confirm_action(
+                    f"finance.pay.{row.id}", "Marcar conta como paga?",
+                    f"{row.description} ({row.category}) · {currency(row.amount)} · vencimento {date_only(row.due_date)}. "
+                    "Ela sai das pendências e fica registrada como paga hoje.",
+                    _pay, confirm_label="Marcar pago",
+                )
     with tabs[2]:
         description_column, amount_column, due_column = st.columns([2, 1, 1])
         with description_column:
@@ -132,14 +140,17 @@ def render(session: Session) -> None:
             cols[0].write(row.description)
             cols[1].write(f"{date_only(row.due_date)} · {currency(row.amount)} · {row.status}")
             if row.status == "Aberto" and cols[2].button("Recebido", key=f"received_{row.id}"):
-                try:
-                    mark_receivable_received(
-                        session, row,
-                        st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
-                    )
-                    st.rerun()
-                except (ValueError, SQLAlchemyError) as error:
-                    st.error(str(error))
+                def _receive(receivable=row) -> None:
+                    mark_receivable_received(session, receivable, _acting_user())
+                    flash(f"Receita recebida: {receivable.description} · {currency(receivable.amount)}",
+                          ":material/savings:")
+
+                confirm_action(
+                    f"finance.receive.{row.id}", "Confirmar recebimento?",
+                    f"{row.description} · {currency(row.amount)} · prevista para {date_only(row.due_date)}. "
+                    "A receita deixa de constar como prevista.",
+                    _receive, confirm_label="Confirmar recebimento",
+                )
     with tabs[3]:
         days = persistent_select_slider("Horizonte de projeção", [7, 15, 30, 60], key="finance.projection_days",
                         default=30, format_func=lambda value: f"{value} dias")

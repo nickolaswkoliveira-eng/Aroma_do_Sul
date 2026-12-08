@@ -55,7 +55,7 @@ class ReportsUiTests(unittest.TestCase):
             app.segmented_control(key="reports.sales_view").set_value(view).run()
             self.assertEqual(len(app.exception), 0, f"{view}: {[e.value for e in app.exception]}")
         cards = "\n".join(element.value for element in app.markdown)
-        for label in ("Faturamento", "Descontos", "Ticket médio", "Pedidos"):
+        for label in ("Vendido", "Descontos", "Ticket médio", "Pedidos"):
             self.assertIn(f'<div class="panel-label">{label}</div>', cards)
         # Há dados de demonstração: o período anual tem faturamento e a tabela de comandas aparece.
         self.assertGreater(len(app.dataframe), 0)

@@ -55,6 +55,36 @@ class ThemeTests(unittest.TestCase):
             app.run()
             self.assertTrue(app.segmented_control(key="theme_selector").disabled)
 
+    def test_theme_change_flags_the_rerun_and_reload_waits_behind_a_veil(self):
+        def _app():
+            import streamlit as st
+
+            from utils.theme import THEME_CHANGED_KEY, request_theme, sync_browser_theme
+
+            if st.button("Trocar", key="swap"):
+                request_theme("Claro")
+            st.text(f"FLAG:{st.session_state.get(THEME_CHANGED_KEY, False)}")
+            sync_browser_theme()
+
+        app = AppTest.from_function(_app).run()
+        app.button(key="swap").click().run()
+        self.assertIn("FLAG:True", [element.value for element in app.text])
+        self.assertEqual(app.query_params["tema"], "claro")
+        script = "\n".join(element.proto.body for element in app.get("html"))
+        self.assertIn("theme-veil", script)
+        self.assertIn("setTimeout(() => window.location.reload()", script)
+
+    def test_login_cookie_is_written_in_the_main_document(self):
+        def _app():
+            from utils.auth_cookie import write_session_cookie
+
+            write_session_cookie("abc123")
+
+        app = AppTest.from_function(_app).run()
+        bodies = [element.proto.body for element in app.get("html")]
+        self.assertTrue(any("document.cookie" in body and "abc123" in body for body in bodies))
+        self.assertEqual(len(app.exception), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

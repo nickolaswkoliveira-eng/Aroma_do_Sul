@@ -50,8 +50,13 @@ def configure_page() -> None:
     from PIL import Image
 
     st.set_page_config(page_title=APP_NAME, page_icon=Image.open(ASSETS / "logo-mark.png"), layout="wide")
-    st.markdown(f"<style>{FONT_IMPORT}\n{_theme_css(is_dark())}\n{_watermark_css()}</style>"
-                f'<div class="home-ambient">{steam_particles(14)}</div>', unsafe_allow_html=True)
+    st.markdown(f"<style>{FONT_IMPORT}\n{_theme_css(is_dark())}\n{_watermark_css()}</style>", unsafe_allow_html=True)
+
+
+def home_ambient() -> None:
+    """Vapor dourado de fundo. Só no Início: nas telas de operação (cozinha ligada o dia todo num tablet)
+    as 14 partículas animadas gastavam GPU e bateria sem ajudar em nada. O login tem o vapor próprio."""
+    st.markdown(f'<div class="home-ambient">{steam_particles(14)}</div>', unsafe_allow_html=True)
 
 
 def login_theme() -> None:

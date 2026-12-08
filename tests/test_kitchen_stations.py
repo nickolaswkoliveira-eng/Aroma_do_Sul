@@ -136,9 +136,13 @@ def _kitchen_app():
             cancel_order(s, cancelled, "Cliente desistiu", "Teste")
         return engine
 
+    from components import order_actions
+
     if "kitchen.live_refresh" not in st.session_state:
         st.session_state["kitchen.live_refresh"] = False   # sem fragmento com atualização automática no teste
+    st.session_state.setdefault("can_cancel_orders", True)
     kitchen.get_session = lambda: Session(_engine())
+    order_actions.get_session = lambda: Session(_engine())
     with Session(_engine()) as session:
         kitchen.render(session)
         statuses = {o.id: o.status for o in session.scalars(select(Order)).all()}
@@ -229,6 +233,58 @@ class KitchenScreenTests(unittest.TestCase):
     def test_new_orders_show_green_age_badge(self):
         app = self._app()
         self.assertEqual(len([card for card in _cards(app) if "age-ok" in card]), 2)
+
+    # ---- auditoria de UI/UX (P0 e item 13)
+
+    def test_all_day_strip_sums_items_to_produce(self):
+        app = self._app()
+        strip = next(element.value for element in app.markdown if "kstats--allday" in element.value)
+        self.assertIn("<b>2×</b> Pão de queijo", strip)
+        self.assertIn("<b>1×</b> Cappuccino", strip)
+        self.assertNotIn("Água", strip)                                    # item pronto não entra na produção
+        self.assertNotIn("Café coado", strip)                              # pedido cancelado também não
+
+    def test_preferences_live_in_a_single_menu(self):
+        app = self._app()
+        popovers = app.get("popover")
+        self.assertEqual(len(popovers), 1)
+        keys = {toggle.key for toggle in popovers[0].toggle}
+        # "Manter no tema escuro" só aparece com o app no tema claro.
+        self.assertLessEqual({"kitchen.tv_mode", "kitchen.live_refresh", "kitchen.sound"}, keys)
+        self.assertEqual(keys, {toggle.key for toggle in app.toggle})      # nenhum toggle solto fora do menu
+
+    def test_undo_button_reverts_the_last_advance(self):
+        app = self._app()
+        self.assertFalse(any(button.key.startswith("kitchen.undo.") for button in app.button))
+        app.button(key="status_1").click().run()
+        self.assertEqual(_statuses(app)["1"], "Em preparo")
+        undo = [button for button in app.button if button.key.startswith("kitchen.undo.1.")]
+        self.assertEqual(len(undo), 1)                                     # só no cartão que acabou de avançar
+        undo[0].click().run()
+        self.assertEqual(len(app.exception), 0, [e.value for e in app.exception])
+        self.assertEqual(_statuses(app)["1"], "Recebido")
+        self.assertFalse(any(button.key.startswith("kitchen.undo.") for button in app.button))
+
+    def test_cancel_requires_a_reason_and_cancels_the_order(self):
+        app = self._app()
+        app.button(key="kitchen.cancel.2.board").click().run()
+        self.assertEqual(app.session_state["order_cancel.target"], 2)
+        app.text_input(key="order_cancel.reason.2").set_value("ok").run()
+        app.button(key="order_cancel.confirm").click().run()
+        self.assertTrue(any("5 caracteres" in error.value for error in app.error))
+        self.assertEqual(_statuses(app)["2"], "Recebido")
+        app.text_input(key="order_cancel.reason.2").set_value("Lançado na mesa errada").run()
+        app.button(key="order_cancel.confirm").click().run()
+        self.assertEqual(len(app.exception), 0, [e.value for e in app.exception])
+        self.assertNotIn("order_cancel.target", app.session_state)
+        self.assertEqual(_statuses(app)["2"], "Cancelado")
+        self.assertEqual(len(_cards(app)), 1)
+
+    def test_cancel_button_is_hidden_without_permission(self):
+        app = AppTest.from_function(_kitchen_app, default_timeout=120)
+        app.session_state["can_cancel_orders"] = False
+        app.run()
+        self.assertFalse(any(button.key.startswith("kitchen.cancel.") for button in app.button))
 
 
 if __name__ == "__main__":

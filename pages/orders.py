@@ -6,6 +6,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from components.layout import metric_card, section_heading
+from components.order_actions import cancel_button, render_cancel_dialog
 from database.connection import get_session
 from models.entities import Addon, CashSession, Category, Comanda, Customer, Order, OrderItem, Product, Stock
 from services.domain import create_order
@@ -177,10 +178,13 @@ def _render_live_orders_panel_content(session: Session) -> None:
         st.caption("Pedidos do celular aparecem aqui automaticamente (atualização a cada 8 segundos).")
         for order in latest_orders:
             table_label = f"Mesa {order.table_number:02d}" if order.table_number is not None else "Sem mesa"
-            st.write(
+            line_column, cancel_column = st.columns([4, 1], vertical_alignment="center")
+            line_column.write(
                 f"**#{order.id} · {order.status} · {table_label}** · "
                 f"{date_time(order.created_at)} · {currency(order.total)}"
             )
+            with cancel_column:
+                cancel_button(order, key=f"orders.cancel.{order.id}", label="Cancelar")
 
 
 @st.fragment(run_every="8s")
@@ -204,6 +208,7 @@ def render(session: Session) -> None:
         if locked_table_number is None:
             st.warning(f"Mesa inválida no QR Code. Use um QR de mesa entre 01 e {tables_total:02d}.")
     else:
+        render_cancel_dialog()
         section_heading("Pedidos", "Monte o pedido e acompanhe o atendimento")
         live_refresh = persistent_toggle(
             "Atualizar pedidos em tempo real (8s)",

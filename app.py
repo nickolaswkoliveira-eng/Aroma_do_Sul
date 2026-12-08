@@ -20,7 +20,7 @@ from services.auth import (
     revoke_user_session, seed_access_control,
 )
 from utils.auth_cookie import clear_session_cookie, read_session_cookie, write_session_cookie
-from utils.theme import app_is_dark, force_dark, reset_query_params, sync_browser_theme
+from utils.theme import THEME_CHANGED_KEY, app_is_dark, force_dark, reset_query_params, sync_browser_theme
 from utils.session_state import RESET_SESSION_ON_RERUN, initialize_app_state, persistent_text_input, persistent_value
 
 
@@ -62,7 +62,7 @@ def _login_form(session, login_slot):
                     user_agent = headers.get("User-Agent", "") or headers.get("user-agent", "")
                 session_token = issue_user_session(session, user, user_agent)
                 st.session_state.auth_session_token = session_token
-                write_session_cookie(session_token)
+                # O cookie é gravado em main(), fora deste bloco: login_slot.empty() o apagaria antes de rodar.
                 login_slot.empty()
                 return True
             st.error("Usuário ou senha inválidos, ou usuário bloqueado.")
@@ -194,10 +194,14 @@ def main() -> None:
                 current_user = session.get(User, user_id) if user_id else None
                 if current_user is None or not current_user.active:
                     return
+                token = str(st.session_state.get("auth_session_token", "") or "")
+                write_session_cookie(token)
+                st.session_state["_cookie_written_token"] = token
                 enter_veil()
             else:
                 token = str(st.session_state.get("auth_session_token", "") or "")
-                if token and st.session_state.get("_cookie_written_token") != token:
+                theme_changed = st.session_state.pop(THEME_CHANGED_KEY, False)  # a página vai recarregar
+                if token and (theme_changed or st.session_state.get("_cookie_written_token") != token):
                     write_session_cookie(token)
                     st.session_state["_cookie_written_token"] = token
         if MODO_HOMOLOGACAO:
@@ -226,6 +230,7 @@ def main() -> None:
         # Módulos operacionais ficam sempre visíveis na barra; o restante vai para "Mais".
         primary_items, groups = navigation_layout(visible)
         st.session_state["_visible_pages"] = list(visible)  # as páginas permitem atalhos só para o que o perfil acessa
+        st.session_state["can_cancel_orders"] = allowed("orders:update") and not quick_access_mode
         profile_name = "Homologação" if MODO_HOMOLOGACAO else current_user.full_name
         if st.session_state.active_page == "Início":
             requested_page = st.query_params.get("pagina")
