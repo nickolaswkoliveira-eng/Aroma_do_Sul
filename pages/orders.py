@@ -117,7 +117,8 @@ def _render_cart_line(key: str, product: Product, item: dict, quick_mode: bool,
             st.caption("Valem para todas as unidades desta linha.")
     with note_column.popover(item["notes"] if item.get("notes") else "Observação", icon=":material/edit_note:", use_container_width=True):
         item["notes"] = st.text_input("Observação do item", value=item.get("notes", ""),
-                                      key=f"orders.cart_note.{key}", placeholder="Ex.: sem açúcar")
+                                      key=f"orders.cart_note.{key}", placeholder="Ex.: sem açúcar",
+                                      max_chars=NOTES_MAX_CHARS, help=NOTES_PRIVACY_HELP)
 
 
 PRINT_SCRIPT = "<script>window.onload=function(){window.focus();window.print();};</script>"
@@ -233,6 +234,10 @@ def _render_order_builder(quick_mode: bool, locked_table_number: int | None) -> 
 
 
 CLEAR_CUSTOMER_FLAG = "orders.clear_customer"
+# LGPD (M8): observações recebem alergias, que são dado de saúde. A dica pede só o necessário para o preparo.
+NOTES_MAX_CHARS = 200
+NOTES_PRIVACY_HELP = ("Escreva só o necessário para o preparo (ex.: \"sem amendoim — alergia\"). "
+                      "Não registre diagnósticos, documentos ou contatos.")
 # LGPD (minimização): o telefone não é usado em nenhuma funcionalidade, então não é coletado.
 # Reative só quando houver finalidade definida (ex.: aviso por WhatsApp) e aviso de privacidade correspondente.
 COLLECT_CUSTOMER_PHONE = False
@@ -491,7 +496,8 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                     phone = (st.text_input("Telefone (opcional)", **persistent_widget("orders.customer_phone", ""))
                              if COLLECT_CUSTOMER_PHONE else "")
             notes_label = "Observações rápidas" if quick_mode else "Observações do pedido"
-            notes = st.text_input(notes_label, **persistent_widget("orders.notes", ""))
+            notes = st.text_input(notes_label, max_chars=NOTES_MAX_CHARS, help=NOTES_PRIVACY_HELP,
+                                  placeholder="Ex.: sem amendoim (alergia)", **persistent_widget("orders.notes", ""))
             if st.button(
                 "Finalizar Pedido",
                 type="primary",

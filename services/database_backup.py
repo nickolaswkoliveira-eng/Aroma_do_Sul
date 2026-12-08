@@ -103,11 +103,23 @@ def create_automatic_backup(
     return destination
 
 
+# Tabelas que não saem no arquivo baixado (M7): só servem para o login do momento e expõem quem acessou, quando e
+# de qual aparelho. Os usuários (com senha em hash) ficam: sem eles, restaurar a cópia trancaria todos para fora.
+EXPORT_EXCLUDED_TABLES = ("sessoes_usuario", "auditoria_login")
+
+
 def export_sqlite_backup(engine: Engine) -> bytes:
     source = _sqlite_database_path(engine)
     with tempfile.TemporaryDirectory(prefix="cafeteria-export-") as temporary_directory:
         destination = Path(temporary_directory) / "cafeteria-backup.sqlite3"
         _write_backup(source, destination)
+        with closing(sqlite3.connect(destination)) as connection:
+            existing = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            for table in EXPORT_EXCLUDED_TABLES:
+                if table in existing:
+                    connection.execute(f'DELETE FROM "{table}"')
+            connection.commit()
+            connection.execute("VACUUM")        # sem isto as linhas apagadas continuam legíveis nas páginas livres
         return destination.read_bytes()
 
 

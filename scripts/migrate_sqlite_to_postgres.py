@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from config import BACKUP_DIRECTORY, DATABASE_URL, PROJECT_ROOT
+from config import BACKUP_DIRECTORY, DATABASE_URL, PROJECT_ROOT, postgres_tls_args
 from services.database_migration import MigrationError, migrate_with_safety_backup
 
 
@@ -34,7 +34,7 @@ def main() -> int:
         return 2
 
     source = create_engine(f"sqlite:///{source_path.as_posix()}")
-    target = create_engine(DATABASE_URL, pool_pre_ping=True)
+    target = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=postgres_tls_args(DATABASE_URL))
     try:
         report, backup_file = migrate_with_safety_backup(source, target, BACKUP_DIRECTORY)
     except (MigrationError, SQLAlchemyError, OSError) as error:

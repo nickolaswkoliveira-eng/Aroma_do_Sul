@@ -190,7 +190,8 @@ def top_navigation(groups: dict[str, list[tuple[str, str]]], user_name: str,
                    on_logout: Callable[[], None] | None = None,
                    mobile_destinations: Sequence[str] = (),
                    primary: Sequence[str] = (),
-                   active_page: str = "Início") -> None:
+                   active_page: str = "Início",
+                   on_change_password: Callable[[], None] | None = None) -> None:
     """Navegação única em todas as larguras: barra superior (marca + perfil) e barra inferior com os módulos.
 
     Antes havia um menu horizontal de desktop e este formato só no celular; o formato compacto foi adotado
@@ -209,6 +210,9 @@ def top_navigation(groups: dict[str, list[tuple[str, str]]], user_name: str,
             with st.popover("", icon=":material/person:", use_container_width=True):
                 st.caption(user_name)
                 theme_selector("theme_selector")
+                if on_change_password and st.button("Trocar minha senha", icon=":material/lock_reset:",
+                                                    key="change_password_button", width="stretch"):
+                    on_change_password()
                 if on_logout and st.button("Sair", key="logout_button", width="stretch"):
                     on_logout()
     with st.container(key="bottom_navigation"):

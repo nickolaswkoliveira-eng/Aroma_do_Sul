@@ -3,7 +3,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from config import DATABASE_URL
+from config import DATABASE_URL, postgres_tls_args
 from models.entities import Base
 
 
@@ -30,6 +30,7 @@ def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=postgres_tls_args(DATABASE_URL),     # migração também só por conexão cifrada
     )
     with connectable.connect() as connection:
         context.configure(

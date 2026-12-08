@@ -36,7 +36,7 @@ def main() -> int:
         )
         now = datetime.now()
         result = run_backup(DATABASE_URL, storage, _required("BACKUP_ENCRYPTION_KEY"), now)
-        engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+        engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=config.postgres_tls_args(DATABASE_URL))
         BackupRun.__table__.create(bind=engine, checkfirst=True)
         with Session(engine) as session:
             session.add(BackupRun(

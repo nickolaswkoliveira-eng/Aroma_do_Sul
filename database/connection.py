@@ -8,7 +8,7 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from config import (
     APP_ENV, IS_PRODUCTION,
     BACKUP_DIRECTORY, BACKUP_RETENTION_COUNT, DATABASE_URL, DEFAULT_DATABASE_URL,
-    DEFAULT_DEMO_DATABASE_URL, DEMO_DATABASE_URL, MODO_DEMONSTRACAO,
+    DEFAULT_DEMO_DATABASE_URL, DEMO_DATABASE_URL, MODO_DEMONSTRACAO, postgres_tls_args,
 )
 
 
@@ -22,7 +22,7 @@ def _engine_options(database_url: str) -> dict:
     # Evita conexões ociosas derrubadas pelo provedor.
     return {
         "pool_recycle": 1800,
-        "connect_args": {"prepare_threshold": None},
+        "connect_args": {"prepare_threshold": None, **postgres_tls_args(database_url)},
     }
 
 
@@ -107,6 +107,7 @@ def _ensure_runtime_schema(target_engine) -> None:
             "difference": "NUMERIC(12, 2)",
             "close_notes": "VARCHAR(200) DEFAULT ''",
         },
+        "usuarios": {"must_change_password": "BOOLEAN NOT NULL DEFAULT FALSE"},
     }
     required_indexes = {
         "comandas": {"ix_comandas_table_number": "table_number"},

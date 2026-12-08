@@ -1,5 +1,7 @@
 from datetime import datetime
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, true
+from sqlalchemy import (
+    Boolean, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, false, true,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.connection import Base
@@ -39,6 +41,8 @@ class User(Base):
     role_id: Mapped[int | None] = mapped_column(ForeignKey("perfis.id"), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=local_now)
+    # Senha definida por outra pessoa (cadastro ou reset): o app exige a troca no próximo acesso.
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class Category(Base):

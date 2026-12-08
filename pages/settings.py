@@ -6,7 +6,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from components.layout import flash, section_heading
 from config import (
-    APP_NAME, APP_TIMEZONE, BACKUP_DIRECTORY, BACKUP_RETENTION_COUNT, DATABASE_URL,
+    APP_NAME, APP_TIMEZONE, AUTH_IDLE_TIMEOUT_HOURS, RETENCAO_AUTOMATICA, RETENCAO_CLIENTES_MESES,
+    RETENCAO_LOGIN_DIAS, RETENCAO_SESSOES_DIAS, BACKUP_DIRECTORY, BACKUP_RETENTION_COUNT, DATABASE_URL,
     DEMO_DATABASE_URL, MODULO_DRE, MODULO_FINANCEIRO, MODULO_INTELIGENCIA,
     MODULO_CARDAPIO_QR, MODULO_NFE, MODULO_USUARIOS, MODULO_WHATSAPP, MODO_HOMOLOGACAO,
     MODO_DEMONSTRACAO,
@@ -15,6 +16,7 @@ from database.connection import demo_engine, engine
 from models.entities import Audit, Category, DemoRecord, Order, Product, Station, User
 from services.auth import verify_password
 from services.manager_pin import has_manager_pin, set_manager_pin
+from services.retention import last_run as last_retention_run
 from services.privacy_notice import CONTACT_MAX_LENGTH, customer_notice, privacy_contact, set_privacy_contact
 from services.stations import add_station, product_counts_by_station, rename_station, set_station_active
 from services.tables import MAX_TABLE_COUNT, set_table_count, table_count
@@ -296,6 +298,19 @@ def _render_privacy(session) -> None:
         st.download_button("Baixar aviso para imprimir", notice.encode("utf-8"),
                            file_name="aviso-de-privacidade.md", mime="text/markdown",
                            icon=":material/download:", key="settings.privacy_notice_download")
+    with st.expander("Retenção automática de dados"):
+        previous = last_retention_run(session)
+        st.markdown(
+            f"- Sessões de login encerradas ou vencidas: apagadas após **{RETENCAO_SESSOES_DIAS} dias**\n"
+            f"- Tentativas de login: apagadas após **{RETENCAO_LOGIN_DIAS} dias**\n"
+            f"- Clientes sem pedido há mais de **{RETENCAO_CLIENTES_MESES} meses**: anonimizados "
+            "(pedidos e valores continuam)\n"
+            f"- Sessão sem uso por **{AUTH_IDLE_TIMEOUT_HOURS} h** é encerrada"
+            + (" (desligado)" if AUTH_IDLE_TIMEOUT_HOURS == 0 else "")
+        )
+        st.caption("A rotina roda sozinha uma vez por dia. "
+                   + (f"Última execução: {date_time(previous)}." if previous else "Ainda não executada.")
+                   + ("" if RETENCAO_AUTOMATICA else " Rotina automática desligada (RETENCAO_AUTOMATICA=false)."))
 
 
 def _render_data_reset(session) -> None:
@@ -416,9 +431,14 @@ def render(session) -> None:
                 "fora dele; configure BACKUP_DIRECTORY para armazenamento independente "
                 "e teste a restauração periodicamente."
             )
-            if st.button(
+            # M7: a cópia completa (com usuários) só sai para o Administrador; o Gerente vê só o status.
+            is_admin = st.session_state.get("current_role") == "ADMINISTRADOR"
+            if not is_admin:
+                st.caption("Download do backup completo: apenas administradores.")
+            elif st.button(
                 "Preparar backup atual para download",
                 key="settings.database_backup_export",
+                help="Sessões de login e tentativas de acesso não entram no arquivo.",
             ):
                 st.session_state.pop("settings.database_backup_download", None)
                 try:
@@ -442,7 +462,7 @@ def render(session) -> None:
                     session.rollback()
                     st.error(safe_error_message("Não foi possível preparar o backup", error))
             backup_data = st.session_state.get("settings.database_backup_download")
-            if backup_data:
+            if backup_data and is_admin:
                 st.download_button(
                     "Baixar backup do banco operacional",
                     data=backup_data,

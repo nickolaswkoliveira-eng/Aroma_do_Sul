@@ -8,7 +8,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from config import AUTH_SESSION_TTL_DAYS
+from config import AUTH_IDLE_TIMEOUT_HOURS, AUTH_SESSION_TTL_DAYS
 from models.entities import Audit, LoginAudit, Permission, Role, RolePermission, User, UserSession
 from utils.clock import local_now
 
@@ -35,6 +35,8 @@ ROLE_PERMISSIONS = {
     "COZINHA": ["kitchen:view", "orders:status"],
 }
 MAX_ACTIVE_SESSIONS_PER_USER = 4
+ACTIVITY_TOUCH_MINUTES = 5            # grava "última atividade" no máximo a cada 5 min (não a cada clique)
+FULL_NAME_MAX_LENGTH = 120
 MAX_LOGIN_FAILURES = 5
 LOGIN_LOCK_MINUTES = 15
 USERNAME_MAX_LENGTH = 80  # usuarios.username, auditoria_login.username e auditoria.responsible
@@ -194,6 +196,10 @@ def restore_user_from_session_token(session: Session, token: str) -> User | None
     )
     if session_row is None or session_row.revoked_at is not None or session_row.expires_at < now:
         return None
+    if _is_idle(session_row, now):
+        session_row.revoked_at = now
+        session.commit()
+        return None
     user = session.get(User, session_row.user_id)
     if user is None or not user.active:
         session_row.revoked_at = now
@@ -203,6 +209,36 @@ def restore_user_from_session_token(session: Session, token: str) -> User | None
     session_row.expires_at = now + timedelta(days=AUTH_SESSION_TTL_DAYS)
     session.commit()
     return user
+
+
+def _is_idle(session_row: UserSession, now) -> bool:
+    if AUTH_IDLE_TIMEOUT_HOURS <= 0 or session_row.last_seen_at is None:
+        return False
+    return now - session_row.last_seen_at > timedelta(hours=AUTH_IDLE_TIMEOUT_HOURS)
+
+
+def validate_user_session(session: Session, token: str) -> bool:
+    """Confere, a cada interação, se a sessão de quem já está na tela continua valendo (M5).
+
+    Antes só a restauração pelo cookie checava: quem estava com a aba aberta seguia logado mesmo depois de
+    bloqueado, de ter a senha trocada ou de horas sem uso. A atividade é gravada no máximo a cada 5 minutos.
+    """
+    token = (token or "").strip()
+    if not token:
+        return False
+    now = local_now()
+    session_row = session.scalar(select(UserSession).where(UserSession.token_hash == _token_hash(token)))
+    if session_row is None or session_row.revoked_at is not None or session_row.expires_at < now:
+        return False
+    if _is_idle(session_row, now):
+        session_row.revoked_at = now
+        session.commit()
+        return False
+    if now - session_row.last_seen_at > timedelta(minutes=ACTIVITY_TOUCH_MINUTES):
+        session_row.last_seen_at = now
+        session_row.expires_at = now + timedelta(days=AUTH_SESSION_TTL_DAYS)
+        session.commit()
+    return True
 
 
 def revoke_user_session(session: Session, token: str) -> None:
@@ -228,9 +264,58 @@ def reset_user_password(session: Session, user: User, new_password: str, respons
     if len((new_password or "").strip()) < PASSWORD_MIN_LENGTH:
         raise ValueError(f"A nova senha precisa ter ao menos {PASSWORD_MIN_LENGTH} caracteres.")
     user.password_hash = hash_password(new_password)
+    user.must_change_password = True      # senha definida por outra pessoa é temporária (M10)
     _revoke_all_sessions(session, user.id)
     session.add(Audit(responsible=responsible[:80], action="Senha de usuário redefinida",
-                      details=f"{user.username} · sessões abertas encerradas"))
+                      details=f"{user.username} · sessões abertas encerradas · troca obrigatória no próximo acesso"))
+    session.commit()
+
+
+def change_own_password(session: Session, user: User, current_password: str, new_password: str,
+                        keep_token: str = "") -> None:
+    """O próprio usuário troca a senha (M10). As outras sessões dele caem; a atual continua."""
+    if not verify_password(current_password or "", user.password_hash):
+        raise ValueError("Senha atual incorreta.")
+    if len((new_password or "").strip()) < PASSWORD_MIN_LENGTH:
+        raise ValueError(f"A nova senha precisa ter ao menos {PASSWORD_MIN_LENGTH} caracteres.")
+    if verify_password(new_password, user.password_hash):
+        raise ValueError("A nova senha precisa ser diferente da atual.")
+    user.password_hash = hash_password(new_password)
+    user.must_change_password = False
+    now = local_now()
+    others = update(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+    if keep_token.strip():
+        others = others.where(UserSession.token_hash != _token_hash(keep_token.strip()))
+    session.execute(others.values(revoked_at=now).execution_options(synchronize_session=False))
+    session.add(Audit(responsible=user.full_name[:80], action="Senha alterada pelo próprio usuário",
+                      details=f"{user.username} · outras sessões encerradas"))
+    session.commit()
+
+
+def rename_user(session: Session, user: User, full_name: str, responsible: str) -> None:
+    """Correção do nome do funcionário (LGPD art. 18, III)."""
+    cleaned = " ".join((full_name or "").split())
+    if not cleaned:
+        raise ValueError("Informe o nome completo.")
+    if len(cleaned) > FULL_NAME_MAX_LENGTH:
+        raise ValueError(f"O nome pode ter no máximo {FULL_NAME_MAX_LENGTH} caracteres.")
+    if cleaned == user.full_name:
+        return
+    user.full_name = cleaned
+    session.add(Audit(responsible=responsible[:80], action="Nome de usuário corrigido", details=user.username))
+    session.commit()
+
+
+def offboard_user(session: Session, user: User, responsible: str, acting_user_id: int | None = None) -> None:
+    """Desligamento (M10): bloqueia, derruba as sessões e registra a data do fim do vínculo.
+
+    O cadastro e a trilha de auditoria ficam: sustentam a conferência de caixa e a defesa em processos
+    (LGPD art. 7º, VI e art. 16). O registro de data é a própria entrada da auditoria.
+    """
+    if user.active:
+        update_user_access(session, user, active=False, responsible=responsible, acting_user_id=acting_user_id)
+    session.add(Audit(responsible=responsible[:80], action="Desligamento registrado",
+                      details=f"{user.username} · acesso bloqueado e sessões encerradas"))
     session.commit()
 
 
@@ -272,7 +357,8 @@ def update_user_access(session: Session, user: User, *, role_id: int | None = No
 
 
 def create_user(session: Session, username: str, full_name: str, password: str, role_name: str,
-                responsible: str = "SISTEMA_HOMOLOGACAO") -> User:
+                responsible: str = "SISTEMA_HOMOLOGACAO", temporary_password: bool = True) -> User:
+    """`temporary_password`: senha criada por outra pessoa precisa ser trocada no primeiro acesso (M10)."""
     username, full_name = username.strip(), full_name.strip()
     if not username or not full_name or len(password.strip()) < PASSWORD_MIN_LENGTH:
         raise ValueError(f"Informe usuário, nome e senha com ao menos {PASSWORD_MIN_LENGTH} caracteres.")
@@ -284,7 +370,7 @@ def create_user(session: Session, username: str, full_name: str, password: str, 
     if role is None:
         raise ValueError("Perfil não encontrado.")
     user = User(username=username, full_name=full_name, password_hash=hash_password(password),
-                role_id=role.id, active=True)
+                role_id=role.id, active=True, must_change_password=temporary_password)
     session.add(user)
     session.add(Audit(responsible=responsible, action="Usuário cadastrado", details=f"{username} · {role_name}"))
     try:

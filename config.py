@@ -73,6 +73,20 @@ def normalize_database_url(url: str) -> str:
     return url
 
 
+def postgres_tls_args(url: str) -> dict:
+    """LGPD art. 46 (M9): conexão com o PostgreSQL sempre cifrada.
+
+    Sem isso o libpq usa sslmode=prefer, que aceita cair para texto puro. Um sslmode escrito na própria URL
+    (ex.: verify-full, ou disable num PostgreSQL local de testes) continua valendo.
+    """
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(url)
+    if not parsed.drivername.startswith("postgresql") or "sslmode" in parsed.query:
+        return {}
+    return {"sslmode": "require"}
+
+
 database_url_raw = _setting("DATABASE_URL")
 if IS_PRODUCTION and not database_url_raw:
     raise ValueError(
@@ -101,6 +115,18 @@ homologation_guard(MODO_HOMOLOGACAO, IS_PRODUCTION, DATABASE_URL)
 AUTH_SESSION_TTL_DAYS = int(os.getenv("AUTH_SESSION_TTL_DAYS", "14"))
 if AUTH_SESSION_TTL_DAYS < 1:
     raise ValueError("AUTH_SESSION_TTL_DAYS deve ser maior que zero.")
+# LGPD (M5): sessão sem uso por este tempo é encerrada, mesmo dentro dos 14 dias. 0 desliga a regra.
+AUTH_IDLE_TIMEOUT_HOURS = int(os.getenv("AUTH_IDLE_TIMEOUT_HOURS", "12"))
+if AUTH_IDLE_TIMEOUT_HOURS < 0:
+    raise ValueError("AUTH_IDLE_TIMEOUT_HOURS não pode ser negativo (0 desliga).")
+# LGPD (M1): prazos de retenção aplicados automaticamente uma vez por dia (services/retention.py).
+RETENCAO_SESSOES_DIAS = int(os.getenv("RETENCAO_SESSOES_DIAS", "90"))
+RETENCAO_LOGIN_DIAS = int(os.getenv("RETENCAO_LOGIN_DIAS", "180"))
+RETENCAO_CLIENTES_MESES = int(os.getenv("RETENCAO_CLIENTES_MESES", "24"))
+# Desligada nos testes: os testes de app.py abrem o banco local e não devem anonimizar nada nele.
+RETENCAO_AUTOMATICA = _bool_setting("RETENCAO_AUTOMATICA", not _running_tests())
+if min(RETENCAO_SESSOES_DIAS, RETENCAO_LOGIN_DIAS, RETENCAO_CLIENTES_MESES) < 1:
+    raise ValueError("Os prazos de retenção (RETENCAO_*) precisam ser maiores que zero.")
 AUTH_COOKIE_SAMESITE = os.getenv("AUTH_COOKIE_SAMESITE", "Strict")
 cookie_secure_raw = os.getenv("AUTH_COOKIE_SECURE")
 if cookie_secure_raw is None:

@@ -2,11 +2,13 @@ import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from components.layout import configure_page, enter_veil, login_hero, login_logo, login_theme, show_flash, top_navigation
+from components.layout import (
+    configure_page, enter_veil, flash, login_hero, login_logo, login_theme, show_flash, top_navigation,
+)
 from components.qr_code import render_qr
 from config import (
     APP_NAME, MODULO_DRE, MODULO_FINANCEIRO, MODULO_INTELIGENCIA,
-    MODULO_USUARIOS, MODO_DEMONSTRACAO, MODO_HOMOLOGACAO,
+    MODULO_USUARIOS, MODO_DEMONSTRACAO, MODO_HOMOLOGACAO, RETENCAO_AUTOMATICA,
 )
 from database.connection import get_session, init_database
 from models.entities import Role, User
@@ -16,10 +18,11 @@ from services.privacy_notice import privacy_contact, staff_notice
 from services.stations import ensure_default_stations
 from services.tables import table_count
 from services.auth import (
-    authenticate, create_user, issue_user_session, permission_checker,
+    authenticate, change_own_password, create_user, issue_user_session, permission_checker,
     restore_user_from_session_token,
-    revoke_user_session, seed_access_control,
+    revoke_user_session, seed_access_control, validate_user_session,
 )
+from services.retention import run_retention_if_due
 from utils.errors import failure_reference, safe_error_message
 from utils.auth_cookie import clear_session_cookie, read_session_cookie, write_session_cookie
 from utils.theme import THEME_CHANGED_KEY, app_is_dark, force_dark, reset_query_params, sync_browser_theme
@@ -44,7 +47,7 @@ def _login_form(session, login_slot):
                 st.error("As senhas não conferem.")
             else:
                 try:
-                    create_user(session, username, full_name, password, "ADMINISTRADOR")
+                    create_user(session, username, full_name, password, "ADMINISTRADOR", temporary_password=False)
                     st.success("Administrador criado. Faça login para continuar.")
                     st.rerun()
                 except Exception as error:
@@ -77,6 +80,9 @@ def _login(session):
     login_slot = st.empty()
     with login_slot.container():
         login_theme()
+        if st.session_state.pop(SESSION_ENDED_KEY, False):
+            st.toast("Sua sessão foi encerrada por inatividade ou por mudança de acesso. Entre novamente.",
+                     icon=":material/lock_clock:")
         hero_column, form_column = st.columns([1, 1], gap="large", vertical_alignment="center")
         with hero_column:
             login_hero()
@@ -129,6 +135,62 @@ def _init_database_throttled() -> bool:
     return True
 
 
+@st.cache_resource(ttl=3600, show_spinner=False)
+def _apply_retention_hourly() -> bool:
+    """LGPD (M1): confere de hora em hora se a retenção diária já rodou; nunca derruba o app."""
+    if not RETENCAO_AUTOMATICA:
+        return False
+    try:
+        with get_session() as retention_session:
+            run_retention_if_due(retention_session)
+    except Exception as error:
+        failure_reference("Falha na rotina de retenção de dados", error)
+    return True
+
+
+SESSION_ENDED_KEY = "auth.session_ended"
+
+
+def _force_password_change(session, user) -> None:
+    """Senha temporária (cadastro ou reset feito por outra pessoa): troca obrigatória antes de usar o app."""
+    with st.container(border=True):
+        st.subheader("Crie uma senha pessoal")
+        st.caption("Sua senha atual foi definida por outra pessoa. Para continuar, escolha uma senha só sua "
+                   "(mínimo de 12 caracteres).")
+        _password_form(session, user, "auth.forced")
+
+
+def _password_form(session, user, prefix: str) -> None:
+    current = st.text_input("Senha atual", type="password", key=f"{prefix}.current")
+    new = st.text_input("Nova senha", type="password", key=f"{prefix}.new")
+    confirmation = st.text_input("Confirmar nova senha", type="password", key=f"{prefix}.confirm")
+    if st.button("Salvar nova senha", type="primary", key=f"{prefix}.submit"):
+        if new != confirmation:
+            st.error("A confirmação não confere com a nova senha.")
+            return
+        try:
+            change_own_password(session, user, current, new, str(st.session_state.get("auth_session_token", "")))
+        except ValueError as error:
+            session.rollback()
+            st.error(str(error))
+            return
+        for field in ("current", "new", "confirm"):
+            st.session_state.pop(f"{prefix}.{field}", None)
+        flash("Senha alterada. Os outros aparelhos conectados com o seu usuário foram desconectados.",
+              ":material/lock_reset:")
+        st.rerun()
+
+
+@st.dialog("Trocar minha senha")
+def _change_password_dialog() -> None:
+    with get_session() as dialog_session:
+        user = dialog_session.get(User, st.session_state.get("user_id"))
+        if user is None:
+            st.error("Sessão encerrada. Entre novamente.")
+            return
+        _password_form(dialog_session, user, "auth.change")
+
+
 def _is_supabase_pause_error(error: Exception) -> bool:
     # O pooler do Supabase (Supavisor) devolve "tenant/user not found" quando o
     # projeto do plano gratuito foi pausado por inatividade (comum após ~7 dias sem conexões).
@@ -155,6 +217,7 @@ def main() -> None:
     initialize_app_state()
     try:
         _init_database_throttled()
+        _apply_retention_hourly()
         session = get_session()
         if not st.session_state.get("_acl_seeded"):
             seed_access_control(session)
@@ -190,6 +253,11 @@ def main() -> None:
         if not MODO_HOMOLOGACAO:
             user_id = st.session_state.get("user_id")
             current_user = session.get(User, user_id) if user_id else None
+            # M5: quem já está na tela também perde o acesso se a sessão foi revogada, venceu ou ficou ociosa.
+            if current_user is not None and not validate_user_session(
+                    session, str(st.session_state.get("auth_session_token", "") or "")):
+                current_user = None
+                st.session_state[SESSION_ENDED_KEY] = True
             if current_user is None:
                 cookie_token = read_session_cookie()
                 if cookie_token:
@@ -221,6 +289,12 @@ def main() -> None:
                 if token and (theme_changed or st.session_state.get("_cookie_written_token") != token):
                     write_session_cookie(token)
                     st.session_state["_cookie_written_token"] = token
+            if current_user.must_change_password:
+                _force_password_change(session, current_user)
+                if st.button("Sair", key="auth.forced.logout"):
+                    _logout()
+                    st.rerun()
+                return
         if MODO_HOMOLOGACAO:
             st.session_state.current_role = "ADMINISTRADOR"
             st.session_state.acting_user = "SISTEMA_HOMOLOGACAO"
@@ -268,6 +342,7 @@ def main() -> None:
             mobile_destinations=tuple(visible),
             primary=primary_items,
             active_page=selected,
+            on_change_password=None if MODO_HOMOLOGACAO else _change_password_dialog,
         )
         show_flash()
         if selected == "Início":

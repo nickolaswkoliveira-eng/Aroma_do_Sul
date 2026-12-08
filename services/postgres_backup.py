@@ -11,6 +11,8 @@ from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.engine import make_url
 
+from services.database_backup import EXPORT_EXCLUDED_TABLES
+
 BACKUP_SUFFIX = ".dump.enc"
 DAILY_DAYS = 30
 WEEKLY_WEEKS = 12
@@ -111,7 +113,10 @@ def dump_database(database_url: str) -> bytes:
         target = Path(directory) / "dump.custom"
         _run(
             ["pg_dump", *arguments, "--format=custom", "--no-owner", "--no-privileges",
-             "--schema=public", "--file", str(target)],
+             "--schema=public",
+             # M7: a estrutura vai, os dados de sessões e tentativas de login não (servem só ao login do momento).
+             *(f"--exclude-table-data=public.{table}" for table in EXPORT_EXCLUDED_TABLES),
+             "--file", str(target)],
             environment,
         )
         data = target.read_bytes()

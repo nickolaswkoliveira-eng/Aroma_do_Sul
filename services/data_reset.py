@@ -7,12 +7,12 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from models.entities import Audit, Base
-from services.database_backup import export_sqlite_backup
+from services.database_backup import EXPORT_EXCLUDED_TABLES, export_sqlite_backup
 from services.postgres_backup import BackupError, dump_database
 
 RESET_CONFIRMATION_PHRASE = "APAGAR TUDO"
 # Tokens de sessão não fazem parte de um backup de dados.
-_EXCLUDED_BACKUP_TABLES = {"sessoes_usuario"}
+_EXCLUDED_BACKUP_TABLES = set(EXPORT_EXCLUDED_TABLES)   # sessões e tentativas de login não saem no backup (M7)
 
 
 def export_portable_backup(engine: Engine) -> bytes:

@@ -36,7 +36,8 @@ def check_postgres() -> None:
     if not url.drivername.startswith("postgresql"):
         report("PostgreSQL", FAIL, f"DATABASE_URL não aponta para PostgreSQL (driver atual: {url.drivername}).")
         return
-    engine = create_engine(config.DATABASE_URL, pool_pre_ping=True, connect_args={"connect_timeout": 15})
+    engine = create_engine(config.DATABASE_URL, pool_pre_ping=True,
+                           connect_args={"connect_timeout": 15, **config.postgres_tls_args(config.DATABASE_URL)})
     try:
         with engine.connect() as connection:
             database = connection.scalar(text("SELECT current_database()"))

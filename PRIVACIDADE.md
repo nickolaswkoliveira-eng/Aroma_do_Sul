@@ -17,16 +17,18 @@ Agentes de pequeno porte podem dispensar a nomeação de um encarregado (Res. CD
 
 | Dado | De quem | Para quê | Base legal | Quem acessa | Por quanto tempo |
 |---|---|---|---|---|---|
-| Nome no pedido (opcional) | Cliente | Chamar o cliente e entregar o pedido | Execução do contrato (art. 7º, V) | Atendimento, cozinha, caixa e gerência | Enquanto houver o registro de venda; anonimizável a pedido |
+| Nome no pedido (opcional) | Cliente | Chamar o cliente e entregar o pedido | Execução do contrato (art. 7º, V) | Atendimento, cozinha, caixa e gerência | Anonimizado automaticamente após 24 meses sem pedido, ou antes, a pedido |
 | Observações do pedido e dos itens (podem ter alergias) | Cliente | Preparo seguro | Proteção da saúde (art. 11, II, "e") | Atendimento e cozinha | Idem; apagadas junto com a anonimização |
 | Pedidos, comandas, pagamentos, caixa e contas | Cliente e loja | Registros contábeis e fiscais | Obrigação legal (art. 7º, II) | Caixa e gerência | 5 anos (confirmar com o contador) |
 | Usuário, nome, perfil e senha (hash) | Funcionário | Controle de acesso | Legítimo interesse (art. 7º, IX) | Administrador | Enquanto houver vínculo; depois, bloquear |
-| Sessões, navegador e tentativas de login | Funcionário | Segurança do acesso | Legítimo interesse (art. 7º, IX) | Sistema | Sem expurgo automático ainda (previsto: 90 e 180 dias) |
+| Sessões, navegador e tentativas de login | Funcionário | Segurança do acesso | Legítimo interesse (art. 7º, IX) | Sistema | Sessões: apagadas 90 dias após encerradas; tentativas de login: 180 dias. Não entram nos backups baixados |
 | Auditoria de ações e operador do caixa | Funcionário | Conferência de valores e apuração de incidentes | Exercício regular de direitos (art. 7º, VI) | Administrador e gerente | Mesmo prazo dos registros financeiros |
 
 O sistema **não coleta** CPF, e-mail, endereço nem telefone de clientes. O campo de telefone está desligado até que haja uma finalidade definida.
 
 **Operadores (quem guarda os dados para a loja):** o provedor do banco de dados (Supabase) e o de hospedagem do aplicativo (Streamlit Community Cloud).
+
+Os prazos de retenção são aplicados sozinhos, uma vez por dia, e aparecem em **Configurações → Privacidade (LGPD) → Retenção automática de dados**. Para mudá-los, use as variáveis `RETENCAO_SESSOES_DIAS`, `RETENCAO_LOGIN_DIAS`, `RETENCAO_CLIENTES_MESES` e `AUTH_IDLE_TIMEOUT_HOURS`.
 
 ## 3. Como atender um pedido do titular (cliente)
 
@@ -46,7 +48,9 @@ Cada ação fica na auditoria (Configurações → Auditoria recente) com o núm
 
 - Use os dados de clientes só para o atendimento. Não copie para cadernos, planilhas ou conversas pessoais.
 - Em observações, escreva só o necessário para o preparo (ex.: "sem amendoim — alergia"), sem diagnósticos.
-- Não compartilhe sua senha. Saia do sistema ao terminar o turno em aparelho compartilhado.
+- Não compartilhe sua senha. Saia do sistema ao terminar o turno em aparelho compartilhado. Mesmo sem sair, a sessão é encerrada após 12 horas sem uso.
+- Senha criada ou redefinida pelo administrador é temporária: no primeiro acesso, o sistema pede uma senha pessoal. Para trocar depois, use o menu do perfil → "Trocar minha senha".
+- Ao fim do vínculo de um funcionário, o administrador usa **Usuários → Registrar desligamento**. O acesso é bloqueado na hora, e o cadastro e o histórico ficam para conferência.
 - Backups baixados do sistema contêm todos os dados: guarde em local protegido e apague quando não precisar mais.
 
 ## 5. Incidente de segurança (art. 48)
