@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from models.entities import AppSetting, Audit
-from services.auth import hash_password, verify_password
+from services.auth import hash_password, password_needs_rehash, verify_password
 from utils.clock import local_now
 
 PIN_SETTING_KEY = "manager_pin_hash"
@@ -45,3 +45,5 @@ def verify_manager_pin(session: Session, pin: str, responsible: str) -> None:
         session.add(Audit(responsible=responsible, action=PIN_FAILURE_ACTION, details=""))
         session.commit()
         raise ValueError("PIN do gerente incorreto.")
+    if password_needs_rehash(setting.value):
+        setting.value = hash_password(pin)      # custo novo; gravado no commit do desconto que pediu o PIN

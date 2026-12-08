@@ -1,4 +1,5 @@
 from datetime import timedelta
+from html import escape
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
@@ -385,7 +386,13 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                         with st.container(key=f"product_card_{product.id}"):
                             stock = stock_by_product.get(product.id)
                             stock_label = f"{stock.quantity:g} {product.unit} em estoque" if stock else "Sem saldo cadastrado"
-                            st.markdown(f'<div class="product-card"><div class="panel-label">{category_by_id.get(product.category_id, "Produto")}</div><div class="module-title">{product.name}</div><div class="panel-value">{currency(product.sale_price)}</div><div class="panel-note">{product.code} · {stock_label}</div></div>', unsafe_allow_html=True)
+                            # Nome, categoria, código e unidade são digitados no cadastro: entram escapados no HTML.
+                            category_label = escape(category_by_id.get(product.category_id, "Produto"))
+                            st.markdown(f'<div class="product-card"><div class="panel-label">{category_label}</div>'
+                                        f'<div class="module-title">{escape(product.name)}</div>'
+                                        f'<div class="panel-value">{escape(currency(product.sale_price))}</div>'
+                                        f'<div class="panel-note">{escape(product.code)} · {escape(stock_label)}</div></div>',
+                                        unsafe_allow_html=True)
                             favorite_column, add_column = st.columns([1, 3], vertical_alignment="center")
                             with favorite_column:
                                 if st.button("★" if product.id in favorites else "☆", key=f"favorite_{product.id}",

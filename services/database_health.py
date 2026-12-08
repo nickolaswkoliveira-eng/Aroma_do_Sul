@@ -8,6 +8,7 @@ from sqlalchemy.engine import Engine
 
 from models.entities import BackupRun
 from utils.clock import local_now
+from utils.errors import failure_reference
 from services.database_backup import latest_automatic_backup
 
 
@@ -51,5 +52,6 @@ def database_health(engine: Engine, backup_directory: Path) -> dict:
             # local_now (APP_TIMEZONE) errava a idade em horas quando os fusos diferem.
             result["backup_age_minutes"] = round(max(0, (time.time() - backup.stat().st_mtime) / 60), 1)
     except Exception as error:
-        result["error"] = str(error)
+        # O texto do erro pode trazer host e usuário do banco: fica no log; a tela recebe só a referência.
+        result["error"] = failure_reference("Falha ao verificar a saúde do banco", error)
     return result

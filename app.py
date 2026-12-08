@@ -1,6 +1,3 @@
-import logging
-import secrets
-
 import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,6 +20,7 @@ from services.auth import (
     restore_user_from_session_token,
     revoke_user_session, seed_access_control,
 )
+from utils.errors import failure_reference, safe_error_message
 from utils.auth_cookie import clear_session_cookie, read_session_cookie, write_session_cookie
 from utils.theme import THEME_CHANGED_KEY, app_is_dark, force_dark, reset_query_params, sync_browser_theme
 from utils.session_state import RESET_SESSION_ON_RERUN, initialize_app_state, persistent_text_input, persistent_value
@@ -51,7 +49,7 @@ def _login_form(session, login_slot):
                     st.rerun()
                 except Exception as error:
                     session.rollback()
-                    st.error(f"Não foi possível criar a conta: {error}")
+                    st.error(safe_error_message("Não foi possível criar a conta", error))
         return False
     username = persistent_text_input("Usuário", key="auth.username")
     password = st.text_input("Senha", type="password")
@@ -182,8 +180,7 @@ def main() -> None:
             st.error("Banco de dados indisponível ou protegido contra uma configuração insegura.")
             st.caption("As operações foram interrompidas para evitar perda ou gravação duplicada.")
         # O texto do erro pode trazer host, usuário do banco e SQL; esta tela aparece antes do login.
-        reference = secrets.token_hex(4).upper()
-        logging.getLogger(__name__).error("Falha ao abrir o banco [ref %s]: %s", reference, error)
+        reference = failure_reference("Falha ao abrir o banco", error)
         st.caption(f"Código de referência para o suporte: {reference} (detalhes no log do servidor).")
         return
     try:

@@ -81,8 +81,11 @@ if DATABASE_URL == DEMO_DATABASE_URL or (
 ):
     raise ValueError("DATABASE_URL e DEMO_DATABASE_URL precisam apontar para bancos diferentes.")
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, **_engine_options(DATABASE_URL))
-demo_engine = create_engine(DEMO_DATABASE_URL, pool_pre_ping=True, **_engine_options(DEMO_DATABASE_URL))
+# hide_parameters: mensagens de erro do SQLAlchemy (que vão para logs) não carregam os valores do SQL,
+# como nomes de clientes ou hashes de senha.
+engine = create_engine(DATABASE_URL, pool_pre_ping=True, hide_parameters=True, **_engine_options(DATABASE_URL))
+demo_engine = create_engine(DEMO_DATABASE_URL, pool_pre_ping=True, hide_parameters=True,
+                            **_engine_options(DEMO_DATABASE_URL))
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 DemoSessionLocal = sessionmaker(bind=demo_engine, autoflush=False, expire_on_commit=False)
 

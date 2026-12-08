@@ -40,8 +40,12 @@ LOGIN_LOCK_MINUTES = 15
 USERNAME_MAX_LENGTH = 80  # usuarios.username, auditoria_login.username e auditoria.responsible
 ADMIN_ROLE = "ADMINISTRADOR"
 PASSWORD_MIN_LENGTH = 12
+# PBKDF2-SHA256 com 600 mil iterações (recomendação OWASP). O padrão da biblioteca era 29 mil: hashes antigos
+# continuam válidos e são refeitos com o custo novo no próximo login bem-sucedido (authenticate).
+PBKDF2_ROUNDS = 600_000
+_password_hasher = pbkdf2_sha256.using(rounds=PBKDF2_ROUNDS)
 # Hash de uma senha aleatória: usuário inexistente custa o mesmo tempo que senha errada (sem enumeração por tempo).
-_DUMMY_PASSWORD_HASH = pbkdf2_sha256.hash(secrets.token_urlsafe(16))
+_DUMMY_PASSWORD_HASH = _password_hasher.hash(secrets.token_urlsafe(16))
 
 
 def seed_access_control(session: Session) -> None:
@@ -76,12 +80,20 @@ def seed_access_control(session: Session) -> None:
 
 
 def hash_password(password: str) -> str:
-    return pbkdf2_sha256.hash(password)
+    return _password_hasher.hash(password)
 
 
 def verify_password(password: str, password_hash: str) -> bool:
+    """Aceita hashes de qualquer custo: o número de iterações vem gravado no próprio hash."""
     try:
         return pbkdf2_sha256.verify(password, password_hash)
+    except (ValueError, TypeError):
+        return False
+
+
+def password_needs_rehash(password_hash: str) -> bool:
+    try:
+        return _password_hasher.needs_update(password_hash)
     except (ValueError, TypeError):
         return False
 
@@ -129,6 +141,8 @@ def authenticate(session: Session, username: str, password: str) -> User | None:
     # Sempre roda o PBKDF2, exista o usuário ou não: o tempo de resposta não revela quem está cadastrado.
     password_ok = verify_password(password or "", user.password_hash if user else _DUMMY_PASSWORD_HASH)
     success = user is not None and password_ok
+    if success and password_needs_rehash(user.password_hash):
+        user.password_hash = hash_password(password)    # só aqui a senha em texto existe: migra o hash sem atrito
     session.add(LoginAudit(username=username, success=success))
     session.add(Audit(responsible=username or "DESCONHECIDO",
                       action="Login realizado" if success else "Tentativa de login inválida"))

@@ -16,3 +16,8 @@ textColor = "#F4E9D8"
 
 [server]
 headless = true
+
+# Erro não tratado mostra só uma mensagem genérica na tela: pilha, caminhos e valores ficam no log do servidor.
+# Para depurar localmente: $env:STREAMLIT_CLIENT_SHOW_ERROR_DETAILS="full"
+[client]
+showErrorDetails = "none"

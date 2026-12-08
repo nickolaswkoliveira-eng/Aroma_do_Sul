@@ -14,6 +14,7 @@ from services.domain import (
     mark_receivable_received, projected_cash, update_overdue_payables,
 )
 from utils.clock import day_range, local_today
+from utils.errors import safe_error_message
 from utils.formatting import currency, date_only
 from utils.session_state import (
     persistent_date_input, persistent_number_input, persistent_select_slider,
@@ -90,7 +91,8 @@ def render(session: Session) -> None:
                 flash("Conta cadastrada.")  # st.success sumia no st.rerun() logo abaixo
                 st.rerun()
             except (ValueError, SQLAlchemyError) as error:
-                st.error(str(error))
+                session.rollback()
+                st.error(safe_error_message("Não foi possível cadastrar a conta", error))
         # Contas pagas ficam ocultas por padrão: a lista cresce para sempre e cada linha é um botão.
         query = select(Payable).order_by(Payable.due_date.desc())
         if not st.toggle("Mostrar contas pagas", key="finance.payable.show_paid"):
@@ -130,7 +132,8 @@ def render(session: Session) -> None:
                 flash("Receita cadastrada.")
                 st.rerun()
             except (ValueError, SQLAlchemyError) as error:
-                st.error(str(error))
+                session.rollback()
+                st.error(safe_error_message("Não foi possível cadastrar a receita", error))
         query = select(Receivable).order_by(Receivable.due_date)
         if not st.toggle("Mostrar receitas recebidas", key="finance.receivable.show_received"):
             query = query.where(Receivable.status == "Aberto")

@@ -29,6 +29,7 @@ from services.demo_environment import (
     delete_demo_data, export_demo_data, restore_demo_backup,
 )
 from utils.clock import local_now
+from utils.errors import safe_error_message
 from utils.formatting import date_time
 from utils.session_state import persist_value
 
@@ -71,7 +72,7 @@ def _render_homologation(session) -> None:
             )
         except (SQLAlchemyError, ValueError) as error:
             session.rollback()
-            st.error(f"Não foi possível gerar os dados de demonstração: {error}")
+            st.error(safe_error_message("Não foi possível gerar os dados de demonstração", error))
 
     with st.expander("Apagar Dados de Demonstração"):
         st.warning(
@@ -99,7 +100,7 @@ def _render_homologation(session) -> None:
                 )
                 st.session_state.pop("settings.demo_backup_download", None)
             except (SQLAlchemyError, OSError, ValueError, sqlite3.Error) as error:
-                st.error(f"Não foi possível apagar os dados demo: {error}")
+                st.error(safe_error_message("Não foi possível apagar os dados demo", error))
 
     with st.expander("Reset Completo do Ambiente"):
         st.warning(
@@ -128,7 +129,7 @@ def _render_homologation(session) -> None:
                 )
                 st.session_state.pop("settings.demo_backup_download", None)
             except (SQLAlchemyError, OSError, ValueError, sqlite3.Error) as error:
-                st.error(f"Não foi possível resetar o ambiente demo: {error}")
+                st.error(safe_error_message("Não foi possível resetar o ambiente demo", error))
 
     st.markdown("#### Exportar Backup")
     if st.button("Preparar Backup para Download", key="settings.demo_export"):
@@ -141,7 +142,7 @@ def _render_homologation(session) -> None:
                 f"cafeteria-demo-{local_now():%Y%m%d-%H%M%S}.sqlite3"
             )
         except (SQLAlchemyError, OSError, ValueError, sqlite3.Error) as error:
-            st.error(f"Não foi possível exportar o backup: {error}")
+            st.error(safe_error_message("Não foi possível exportar o backup", error))
     backup_data = st.session_state.get("settings.demo_backup_download")
     if backup_data:
         st.download_button(
@@ -179,7 +180,7 @@ def _render_homologation(session) -> None:
             )
             st.session_state.pop("settings.demo_backup_download", None)
         except (SQLAlchemyError, OSError, ValueError, sqlite3.Error) as error:
-            st.error(f"Não foi possível importar o backup: {error}")
+            st.error(safe_error_message("Não foi possível importar o backup", error))
 
 
 def _render_stations(session) -> None:
@@ -319,7 +320,7 @@ def _render_data_reset(session) -> None:
                     )
             except (BackupError, SQLAlchemyError, OSError, ValueError, sqlite3.Error) as error:
                 st.session_state.pop("settings.reset_backup", None)
-                st.error(f"Não foi possível gerar o backup: {error}")
+                st.error(safe_error_message("Não foi possível gerar o backup", error))
         prepared_backup = st.session_state.get("settings.reset_backup")
         if prepared_backup:
             data, file_name, mime = prepared_backup
@@ -349,7 +350,7 @@ def _render_data_reset(session) -> None:
             try:
                 removed = clear_all_data(session, st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"))
             except (SQLAlchemyError, ValueError) as error:
-                st.error(f"Não foi possível limpar os dados: {error}")
+                st.error(safe_error_message("Não foi possível limpar os dados", error))
                 return
             st.session_state.cart = {}
             st.session_state.pop("settings.reset_backup", None)
@@ -439,7 +440,7 @@ def render(session) -> None:
                     )
                 except (OSError, ValueError, sqlite3.Error, SQLAlchemyError) as error:
                     session.rollback()
-                    st.error(f"Não foi possível preparar o backup: {error}")
+                    st.error(safe_error_message("Não foi possível preparar o backup", error))
             backup_data = st.session_state.get("settings.database_backup_download")
             if backup_data:
                 st.download_button(
@@ -453,7 +454,8 @@ def render(session) -> None:
             health = database_health(engine, BACKUP_DIRECTORY)
             st.write(f"**Conexão:** {'OK' if health['connected'] else 'Falha'}")
             if health.get("error"):
-                st.error(f"Erro ao consultar o banco: {health['error']}")
+                st.error("Não foi possível consultar o banco. Código de referência para o suporte: "
+                         f"{health['error']} (detalhes no log do servidor).")
             age = health.get("external_backup_age_hours")
             if age is None:
                 st.error(

@@ -1,3 +1,4 @@
+from html import escape
 from io import BytesIO
 
 import pandas as pd
@@ -12,8 +13,9 @@ from models.entities import (
 from services.domain import (
     CASH_SALE_METHODS, add_cash_movement, cash_summary, close_cash, open_cash, register_own_consumption,
 )
+from utils.errors import safe_error_message
 from utils.formatting import currency, date_time
-from utils.session_state import persistent_number_input, persistent_segmented_control, persistent_text_input
+from utils.session_state import persistent_number_input, persistent_segmented_control
 
 
 def _payment_methods(session: Session, comanda_ids: set[int], movements: list[CashMovement]) -> dict[int, str]:
@@ -157,11 +159,11 @@ def _acting_user() -> str:
 
 
 def _strip(cells: list[tuple[str, str, str]]) -> None:
-    """Faixa de números compacta: (rótulo, valor, cor opcional)."""
+    """Faixa de números compacta: (rótulo, valor, cor opcional). A cor vem do código; o texto é escapado."""
     html = "".join(
         f'<div style="flex:1 1 120px;background:var(--surface);border:1px solid var(--line);border-radius:8px;'
-        f'padding:.5rem .7rem"><div style="color:var(--muted);font-size:.72rem">{label}</div>'
-        f'<div style="font-weight:700;font-size:1.05rem;color:{color or "var(--ink)"}">{value}</div></div>'
+        f'padding:.5rem .7rem"><div style="color:var(--muted);font-size:.72rem">{escape(label)}</div>'
+        f'<div style="font-weight:700;font-size:1.05rem;color:{color or "var(--ink)"}">{escape(value)}</div></div>'
         for label, value, color in cells
     )
     st.markdown(f'<div style="display:flex;flex-wrap:wrap;gap:.5rem;margin:.2rem 0 .8rem">{html}</div>',
@@ -212,7 +214,12 @@ def _render_closed(session: Session) -> None:
     st.subheader("Abrir turno")
     first, second = st.columns([1, 1])
     with first:
-        operator = persistent_text_input("Operador", key="cash.operator", default="Administrador")
+        # O operador é sempre quem está logado: antes era texto livre ("Administrador" por padrão), e a quebra
+        # de caixa podia ficar no nome da pessoa errada (LGPD art. 6º, V: exatidão do dado).
+        operator = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
+        st.text_input("Operador", value=operator, disabled=True,      # sem key: acompanha quem está logado
+                      help="O turno fica no nome de quem está logado. Para abrir em nome de outra pessoa, "
+                           "ela precisa entrar com o próprio usuário.")
     with second:
         opening = persistent_number_input("Dinheiro inicial na gaveta (troco)", key="cash.opening_balance",
                                           default=0.0, min_value=0.0, step=10.0)
@@ -236,7 +243,7 @@ def _render_closed(session: Session) -> None:
                 key=f"cash.download.last.{exported_cash.id}",
             )
         except (ImportError, ValueError) as error:
-            st.error(f"Não foi possível gerar o Excel de fechamento: {error}")
+            st.error(safe_error_message("Não foi possível gerar o Excel de fechamento", error))
     history = session.scalars(select(CashSession).order_by(CashSession.opened_at.desc()).limit(10)).all()
     if history:
         st.subheader("Turnos recentes")
