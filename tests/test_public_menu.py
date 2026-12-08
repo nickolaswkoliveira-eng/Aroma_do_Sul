@@ -8,7 +8,7 @@ from database.connection import Base
 from models.entities import Product
 from services.domain import TABLE_MAX
 from services.public_menu import PublicMenuItem, build_public_menu, table_menu_url
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 
 
 class PublicMenuTests(unittest.TestCase):

@@ -11,7 +11,7 @@ from services.insights import (
     CRITICAL, INFO, OPPORTUNITY, SEVERITY_ORDER, WARNING, collect_insights, rule_combo, rule_discounts,
     rule_margin, rule_payables, rule_sales_vs_last_week, week_comparison_window,
 )
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 
 TODAY = date(2026, 12, 3)  # quinta-feira
 

@@ -1,7 +1,7 @@
 from datetime import date, timedelta
 from io import BytesIO
 from itertools import accumulate
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 import pandas as pd
 import plotly.express as px
@@ -11,11 +11,11 @@ import streamlit as st
 from components.layout import metric_card, section_heading
 from components.charts import apply_chart_theme, format_sales_series
 from models.entities import (
-    CashMovement, CashSession, Category, Comanda, ComandaOrder, Order, OrderItem, Payable,
-    Product, Receivable, Stock, StockMovement,
+    CashMovement, CashSession, Category, Comanda, ComandaOrder, ComandaPayment, Order, OrderItem, Payable,
+    Product, Receivable, Stock,
 )
-from services.domain import cmv_for_period, product_unit_costs, stock_level
-from utils.clock import local_today
+from services.domain import cmv_for_period, product_unit_costs, purchase_recommendations, stock_level
+from utils.clock import day_range, local_today
 from utils.formatting import currency, date_only, date_time
 from utils.palette import chart_colors, chart_scale
 from utils.session_state import persistent_date_input, persistent_segmented_control
@@ -36,10 +36,20 @@ STATUS_ORDER = {"Zerado": 0, "Crítico": 1, "Atenção": 2, "Adequado": 3}
 FIXED_EXPENSES = {"Aluguel", "Água", "Energia", "Internet", "Salários", "Contabilidade"}
 
 
+def _sold_between(start: date, end: date) -> tuple:
+    return (*day_range(Order.created_at, start, end), Order.status != "Cancelado")
+
+
 def _sales(session: Session, start: date, end: date):
-    return session.scalars(select(Order).where(func.date(Order.created_at) >= start,
-                                               func.date(Order.created_at) <= end,
-                                               Order.status != "Cancelado").order_by(Order.created_at)).all()
+    return session.scalars(select(Order).where(*_sold_between(start, end)).order_by(Order.created_at)).all()
+
+
+def _sales_totals(session: Session, start: date, end: date) -> tuple[float, int]:
+    """Faturamento e quantidade de pedidos somados no banco (sem carregar os pedidos)."""
+    revenue, count = session.execute(
+        select(func.coalesce(func.sum(Order.total), 0), func.count(Order.id)).where(*_sold_between(start, end))
+    ).one()
+    return float(revenue or 0), int(count)
 
 
 def _period_label(target_day: date, end_day: date | None) -> str:
@@ -52,11 +62,7 @@ def _daily_closed_comandas(session: Session, target_day: date, end_day: date | N
     end_day = end_day or target_day
     return session.scalars(
         select(Comanda)
-        .where(
-            Comanda.status == "Fechada",
-            func.date(Comanda.closed_at) >= target_day,
-            func.date(Comanda.closed_at) <= end_day,
-        )
+        .where(Comanda.status == "Fechada", *day_range(Comanda.closed_at, target_day, end_day))
         .order_by(Comanda.closed_at)
     ).all()
 
@@ -70,22 +76,23 @@ def _daily_sales_dataframe(
     if not comandas:
         return pd.DataFrame(), {"total": 0.0, "count": 0, "ticket": 0.0, "by_method": {}}
     comanda_ids = [item.id for item in comandas]
-    movement_rows = session.scalars(
-        select(CashMovement)
-        .where(
-            CashMovement.movement_type == "Entrada",
-            func.date(CashMovement.created_at) >= target_day,
-            func.date(CashMovement.created_at) <= end_day,
-        )
-        .order_by(CashMovement.created_at)
-    ).all()
-    movements_by_comanda: dict[int, list[CashMovement]] = {}
-    for movement in movement_rows:
-        if not movement.description.startswith("Comanda #"):
-            continue
-        code = movement.description.split("#", 1)[1].strip()
-        if code.isdigit():
-            movements_by_comanda.setdefault(int(code), []).append(movement)
+    # Pagamentos ligados pela chave da comanda, sem filtro de data: um pagamento parcial feito
+    # em outro dia continua pertencendo à comanda (antes ele sumia de todos os relatórios).
+    movements_by_comanda: dict[int, list[ComandaPayment | CashMovement]] = {}
+    for payment in session.scalars(
+        select(ComandaPayment).where(ComandaPayment.comanda_id.in_(comanda_ids))
+        .order_by(ComandaPayment.created_at, ComandaPayment.id)
+    ):
+        movements_by_comanda.setdefault(payment.comanda_id, []).append(payment)
+    legacy = {f"Comanda #{comanda_id}": comanda_id for comanda_id in comanda_ids
+              if comanda_id not in movements_by_comanda}
+    if legacy:  # comandas fechadas antes da tabela comanda_pagamentos (migração 0005)
+        for movement in session.scalars(
+            select(CashMovement).where(CashMovement.movement_type == "Entrada",
+                                       CashMovement.description.in_(legacy))
+            .order_by(CashMovement.created_at, CashMovement.id)
+        ):
+            movements_by_comanda.setdefault(legacy[movement.description], []).append(movement)
     order_count_rows = session.execute(
         select(ComandaOrder.comanda_id, func.count(ComandaOrder.id))
         .where(ComandaOrder.comanda_id.in_(comanda_ids))
@@ -321,14 +328,12 @@ def render(session: Session) -> None:
 
 def _sales_report(session: Session, basic: bool = False) -> None:
     start, end = _period()
-    period = st.session_state.get("reports.period", "Mês")
+    period = st.session_state.get("reports.period") or "Mês"  # chip desmarcado = None; _period() usa o mesmo padrão
     orders = _sales(session, start, end)
-    previous_start, previous_end = _previous_period(start, end)
-    previous_orders = _sales(session, previous_start, previous_end)
+    previous_revenue, previous_count = _sales_totals(session, *_previous_period(start, end))
     revenue = float(sum(order.total for order in orders))
-    previous_revenue = float(sum(order.total for order in previous_orders))
     average = revenue / len(orders) if orders else 0.0
-    previous_average = previous_revenue / len(previous_orders) if previous_orders else 0.0
+    previous_average = previous_revenue / previous_count if previous_count else 0.0
     daily_frame, summary = _daily_sales_dataframe(session, start, None if start == end else end)
     discount = summary.get("discount", 0.0)
 
@@ -336,7 +341,7 @@ def _sales_report(session: Session, basic: bool = False) -> None:
         ("Faturamento", currency(revenue), "Soma dos pedidos do período", _trend(revenue, previous_revenue)),
         ("Descontos", currency(discount), "Concedidos nas comandas fechadas", ""),
         ("Ticket médio", currency(average), "Por pedido registrado", _trend(average, previous_average)),
-        ("Pedidos", str(len(orders)), "No período", _trend(len(orders), len(previous_orders))),
+        ("Pedidos", str(len(orders)), "No período", _trend(len(orders), previous_count)),
     ]
     if not basic:
         costs = float(cmv_for_period(session, start, end)["cost"])
@@ -425,7 +430,7 @@ def _product_report(session: Session) -> None:
         .join(OrderItem, OrderItem.product_id == Product.id)
         .join(Order, Order.id == OrderItem.order_id)
         .outerjoin(Category, Category.id == Product.category_id)
-        .where(func.date(Order.created_at) >= start, func.date(Order.created_at) <= end, Order.status != "Cancelado")
+        .where(*_sold_between(start, end))
         .group_by(Product.id, Product.name, Category.name)
     ).all()
     if not rows:
@@ -511,13 +516,13 @@ def _peak_report(session: Session) -> None:
     window_days = int(window_label.split()[0])
     end = local_today()
     start = end - timedelta(days=window_days - 1)
-    orders = _sales(session, start, end)
+    created = session.scalars(select(Order.created_at).where(*_sold_between(start, end))).all()
     st.caption(f"Pedidos de {start:%d/%m/%Y} a {end:%d/%m/%Y}")
-    if not orders:
+    if not created:
         st.info("Sem dados para identificar horários de pico.")
         return
     weekdays = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
-    frame = pd.DataFrame([{"Dia": order.created_at.weekday(), "Hora": order.created_at.hour} for order in orders])
+    frame = pd.DataFrame({"Dia": [moment.weekday() for moment in created], "Hora": [moment.hour for moment in created]})
     by_hour = frame.groupby("Hora").size().rename("Pedidos").reset_index()
     by_day = frame.groupby("Dia").size()
     busiest_hour = int(by_hour.loc[by_hour["Pedidos"].idxmax(), "Hora"])
@@ -526,7 +531,7 @@ def _peak_report(session: Session) -> None:
         ("Horário de pico", f"{busiest_hour:02d}h", f"{int(by_hour['Pedidos'].max())} pedidos na janela", ""),
         ("Menor movimento", f"{quietest_hour:02d}h", "Entre horários com vendas", ""),
         ("Dia mais forte", weekdays[int(by_day.idxmax())], f"{int(by_day.max())} pedidos", ""),
-        ("Média diária", f"{len(orders) / window_days:.1f}", "Pedidos por dia", ""),
+        ("Média diária", f"{len(created) / window_days:.1f}", "Pedidos por dia", ""),
     ])
     view = persistent_segmented_control("Visualização", ["Mapa de calor", "Por hora"], key="reports.peak_view",
                                         default="Mapa de calor")
@@ -561,12 +566,10 @@ def _peak_report(session: Session) -> None:
 
 def _cash_report(session: Session) -> None:
     start, end = _period()
-    sessions = session.scalars(select(CashSession).where(
-        func.date(CashSession.opened_at) >= start, func.date(CashSession.opened_at) <= end
-    ).order_by(CashSession.opened_at.desc())).all()
-    movements = session.scalars(select(CashMovement).where(
-        func.date(CashMovement.created_at) >= start, func.date(CashMovement.created_at) <= end
-    ).order_by(CashMovement.created_at.desc())).all()
+    sessions = session.scalars(select(CashSession).where(*day_range(CashSession.opened_at, start, end))
+                               .order_by(CashSession.opened_at.desc())).all()
+    movements = session.scalars(select(CashMovement).where(*day_range(CashMovement.created_at, start, end))
+                                .order_by(CashMovement.created_at.desc())).all()
     entries = float(sum(item.amount for item in movements if item.movement_type == "Entrada"))
     exits = float(sum(item.amount for item in movements if item.movement_type != "Entrada"))
     _kpis([
@@ -613,25 +616,23 @@ def _cash_report(session: Session) -> None:
 # --------------------------------------------------------------------------- estoque
 
 def _stock_report(session: Session) -> None:
-    since = local_today() - timedelta(days=30)
-    usage = {product_id: float(quantity or 0) for product_id, quantity in session.execute(
-        select(StockMovement.product_id, func.sum(StockMovement.quantity))
-        .where(StockMovement.movement_type.in_(("Saída", "Perda")), func.date(StockMovement.created_at) >= since)
-        .group_by(StockMovement.product_id)
-    ).all()}
     rows = session.execute(select(Product, Stock).join(Stock, Stock.product_id == Product.id).order_by(Product.name)).all()
     if not rows:
         st.info("Nenhum item com estoque cadastrado.")
         return
+    # Mesma regra da tela de Estoque (média ponderada de 14 dias): as duas telas não podem divergir.
+    # Produtos inativos ficam fora da recomendação, mas continuam na posição e no valor em estoque.
+    recommendations = {item["product"].id: item for item in purchase_recommendations(session)}
     records = []
     for product, stock in rows:
-        daily_use = usage.get(product.id, 0.0) / 30
+        recommendation = recommendations.get(product.id)
+        daily_use = float(recommendation["daily_average"]) if recommendation else 0.0
         quantity, minimum = float(stock.quantity), float(stock.minimum_quantity)
         records.append({
             "Produto": product.name, "Situação": stock_level(quantity, minimum), "Saldo": quantity, "Mínimo": minimum,
             "Consumo/dia": round(daily_use, 2),
             "Dias de cobertura": round(quantity / daily_use, 1) if daily_use else None,
-            "Comprar": max(0.0, round(minimum * 2 - quantity, 2)),
+            "Comprar": float(recommendation["suggested_quantity"]) if recommendation else 0.0,
             "Valor em estoque": quantity * float(product.cost_price or 0),
         })
     frame = pd.DataFrame(records)
@@ -681,11 +682,14 @@ def _finance_report(session: Session) -> None:
                                   .order_by(Receivable.due_date)).all()
     open_payables = [item for item in payables if item.status in ("Aberto", "Vencido")]
     open_receivables = [item for item in receivables if item.status == "Aberto"]
+    # Pela data, não pelo status: o status "Vencido" só é gravado quando alguém abre a tela Financeiro.
+    today = local_today()
+    overdue = [item for item in open_payables if item.due_date < today]
     _kpis([
         ("Contas em aberto", currency(float(sum(item.amount for item in open_payables))),
          f"{len(open_payables)} no período", ""),
-        ("Vencidas", currency(float(sum(item.amount for item in payables if item.status == "Vencido"))),
-         "Requerem acompanhamento", ""),
+        ("Vencidas", currency(float(sum(item.amount for item in overdue))),
+         f"{len(overdue)} requerem acompanhamento", ""),
         ("Recebíveis previstos", currency(float(sum(item.amount for item in open_receivables))),
          f"{len(open_receivables)} no período", ""),
         ("Saldo previsto", currency(float(sum(item.amount for item in open_receivables)
@@ -738,12 +742,17 @@ def _finance_report(session: Session) -> None:
 # --------------------------------------------------------------------------- DRE
 
 def _dre_figures(session: Session, start: date, end: date) -> dict[str, float]:
-    gross = float(sum(order.total for order in _sales(session, start, end)))
+    gross, _ = _sales_totals(session, start, end)
     discounts = float(session.scalar(select(func.coalesce(func.sum(Comanda.discount), 0)).where(
-        Comanda.status == "Fechada", func.date(Comanda.closed_at) >= start, func.date(Comanda.closed_at) <= end)) or 0)
+        Comanda.status == "Fechada", *day_range(Comanda.closed_at, start, end))) or 0)
     costs = float(cmv_for_period(session, start, end)["cost"])
-    expenses = float(sum(item.amount for item in session.scalars(select(Payable).where(
-        Payable.status == "Pago", Payable.due_date >= start, Payable.due_date <= end)).all()))
+    # "Despesas pagas no período": conta pela data do pagamento. O vencimento só vale para
+    # registros antigos sem paid_at.
+    expenses = float(session.scalar(select(func.coalesce(func.sum(Payable.amount), 0)).where(
+        Payable.status == "Pago",
+        or_(and_(*day_range(Payable.paid_at, start, end)),
+            and_(Payable.paid_at.is_(None), Payable.due_date >= start, Payable.due_date <= end)),
+    )) or 0)
     net = gross - discounts
     return {"gross": gross, "discounts": discounts, "net": net, "costs": costs, "gross_profit": net - costs,
             "expenses": expenses, "operating": net - costs - expenses}

@@ -6,12 +6,7 @@ from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from models.entities import (
-    Audit, Base, CashFlow, CashMovement, CashSession, Category, Comanda, ComandaOrder, ComandaPayment, Customer,
-    OwnConsumption,
-    DemoRecord, Ingredient, Order, OrderItem, Payable, Product, Receivable, RecipeItem,
-    Stock, StockMovement,
-)
+from models.entities import Audit, Base
 from services.database_backup import export_sqlite_backup
 from services.postgres_backup import BackupError, dump_database
 
@@ -51,28 +46,35 @@ def build_backup_download(engine: Engine, database_url: str, now: datetime) -> t
     return (export_portable_backup(engine), f"cafeteria-backup-portatil-{stamp}.sqlite3",
             "application/vnd.sqlite3")
 
-# Filhos antes dos pais, para respeitar as chaves estrangeiras.
-_RESET_ORDER = (
-    ComandaPayment, ComandaOrder, OrderItem, Order, Comanda, Customer, OwnConsumption,
-    CashMovement, CashSession, CashFlow, Payable, Receivable,
-    StockMovement, Stock, RecipeItem, Ingredient, Product, Category,
-    DemoRecord, Audit,
+# O que a limpeza PRESERVA: acesso (usuários, perfis, permissões, sessões e histórico de login),
+# configurações (PIN do gerente, quantidade de mesas), estações de preparo e o registro de backups.
+_PRESERVED_TABLES = frozenset({
+    "usuarios", "perfis", "permissoes", "perfil_permissoes", "sessoes_usuario", "auditoria_login",
+    "configuracoes", "estacoes", "backup_execucoes",
+})
+# Todo o resto é apagado, filhos antes dos pais (ordem inversa das dependências do modelo).
+# Antes a lista era manual e ficou sem adicionais, itens com adicionais e compras: com qualquer um
+# deles preenchido, o PostgreSQL recusava a limpeza por chave estrangeira.
+_RESET_TABLES = tuple(
+    table for table in reversed(Base.metadata.sorted_tables) if table.name not in _PRESERVED_TABLES
 )
+_MODEL_BY_TABLE = {mapper.local_table.name: mapper.class_ for mapper in Base.registry.mappers}
 
 
 def count_resettable_records(session: Session) -> dict[str, int]:
     return {
-        model.__tablename__: session.scalar(select(func.count()).select_from(model)) or 0
-        for model in _RESET_ORDER
+        table.name: session.scalar(select(func.count()).select_from(table)) or 0
+        for table in _RESET_TABLES
     }
 
 
 def clear_all_data(session: Session, responsible: str) -> dict[str, int]:
-    """Apaga dados operacionais, catálogo e auditoria; preserva usuários, perfis e permissões."""
+    """Apaga dados operacionais, catálogo e auditoria; preserva o que está em `_PRESERVED_TABLES`."""
     removed: dict[str, int] = {}
     try:
-        for model in _RESET_ORDER:
-            removed[model.__tablename__] = session.execute(delete(model)).rowcount or 0
+        for table in _RESET_TABLES:
+            # delete pela classe (não pela tabela) para a sessão também esquecer os objetos apagados
+            removed[table.name] = session.execute(delete(_MODEL_BY_TABLE[table.name])).rowcount or 0
         session.add(Audit(
             responsible=responsible,
             action="Limpeza total de dados",

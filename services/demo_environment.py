@@ -7,38 +7,31 @@ import sqlite3
 import tempfile
 from typing import Iterator
 
-from sqlalchemy import URL, create_engine, delete, event, select
+from sqlalchemy import URL, Table, create_engine, delete, event, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from database.connection import Base, DemoSessionLocal, demo_engine
-from models.entities import (
-    Audit, CashFlow, CashMovement, CashSession, Category, Comanda, ComandaOrder, ComandaPayment,
-    Customer, DemoRecord, Ingredient, Order, OrderItem, OwnConsumption, Payable, Product,
-    Receivable, RecipeItem, Role, RolePermission, Stock, StockMovement, User,
-)
+from database.connection import Base, demo_engine
+from models.entities import Audit, DemoRecord
 from utils.clock import local_now
 
 
 MAX_BACKUP_SIZE_BYTES = 100 * 1024 * 1024
 BACKUP_FORMAT_VERSION = 1
 
-_DEMO_MODELS_TO_DELETE = (
-    CashFlow, CashMovement, ComandaPayment, ComandaOrder, OrderItem, OwnConsumption, StockMovement, RecipeItem,
-    Ingredient, Stock, Payable, Receivable, CashSession, Order, Comanda, Customer,
-    Product, Category, Audit,
+# Tabelas de estrutura/acesso: nunca recebem marca demo nem são apagadas pela limpeza.
+# Todas as outras (inclusive as que forem criadas no futuro) são dados operacionais do ambiente demo.
+_NON_DEMO_TABLES = frozenset({
+    "perfis", "permissoes", "perfil_permissoes", "usuarios", "sessoes_usuario", "auditoria_login",
+    "configuracoes", "estacoes", "backup_execucoes", DemoRecord.__tablename__,
+})
+# Filhas antes das mães, derivado das chaves estrangeiras do modelo.
+_DEMO_TABLES: tuple[Table, ...] = tuple(
+    table for table in reversed(Base.metadata.sorted_tables) if table.name not in _NON_DEMO_TABLES
 )
-_DEMO_MODELS_BY_TABLE = {model.__tablename__: model for model in _DEMO_MODELS_TO_DELETE}
-_TRACKED_DEMO_MODELS = frozenset(_DEMO_MODELS_TO_DELETE)
-_ALL_MODELS_BY_TABLE = {
-    model.__tablename__: model
-    for model in (
-        Audit, CashFlow, CashMovement, CashSession, Category, Comanda,
-        ComandaOrder, ComandaPayment, Customer, DemoRecord, Ingredient, Order, OrderItem, OwnConsumption,
-        Payable, Product, Receivable, RecipeItem, Role, RolePermission, Stock,
-        StockMovement, User,
-    )
-}
+_DEMO_TABLES_BY_NAME = {table.name: table for table in _DEMO_TABLES}
+# Classe mapeada de cada tabela: o delete via ORM também tira os objetos apagados do identity map da sessão.
+_MODEL_BY_TABLE = {mapper.local_table.name: mapper.class_ for mapper in Base.registry.mappers}
 _PROTECTED_TABLES = (
     "perfis", "permissoes", "perfil_permissoes", "usuarios",
     "auditoria_login", "auditoria",
@@ -54,7 +47,7 @@ def _track_new_demo_records(session: Session, flush_context, instances) -> None:
     pending = session.info.setdefault("pending_demo_records", [])
     pending.extend(
         instance for instance in session.new
-        if type(instance) in _TRACKED_DEMO_MODELS
+        if getattr(type(instance), "__tablename__", None) in _DEMO_TABLES_BY_NAME
     )
 
 
@@ -88,23 +81,19 @@ def _ensure_no_unmarked_references(
     session: Session,
     demo_ids_by_table: dict[str, set[int]],
 ) -> None:
-    for child_table, child_model in _ALL_MODELS_BY_TABLE.items():
-        marked_child_ids = demo_ids_by_table.get(child_table, set())
-        for foreign_key in child_model.__table__.foreign_keys:
-            parent_table = foreign_key.column.table.name
-            parent_ids = demo_ids_by_table.get(parent_table, set())
+    for child_table in Base.metadata.sorted_tables:
+        marked_child_ids = demo_ids_by_table.get(child_table.name, set())
+        for foreign_key in child_table.foreign_keys:
+            parent_ids = demo_ids_by_table.get(foreign_key.column.table.name, set())
             if not parent_ids:
                 continue
-
-            child_column = child_model.__table__.c[foreign_key.parent.name]
             referencing_ids = set(session.scalars(
-                select(child_model.id).where(child_column.in_(parent_ids))
+                select(child_table.c.id).where(foreign_key.parent.in_(parent_ids))
             ))
-            unmarked_references = referencing_ids - marked_child_ids
-            if unmarked_references:
+            if referencing_ids - marked_child_ids:
                 raise ValueError(
                     "A limpeza foi bloqueada: registros não demonstrativos "
-                    f"referenciam dados marcados para exclusão ({child_table}). "
+                    f"referenciam dados marcados para exclusão ({child_table.name}). "
                     "Remova ou reclassifique esses vínculos antes de tentar novamente."
                 )
 
@@ -115,7 +104,7 @@ def clear_demo_records(session: Session) -> int:
     ).all()
     ids_by_table: dict[str, set[int]] = defaultdict(set)
     for marker in markers:
-        if marker.entity not in _DEMO_MODELS_BY_TABLE:
+        if marker.entity not in _DEMO_TABLES_BY_NAME:
             raise ValueError(
                 f"Limpeza bloqueada: entidade demo desconhecida ({marker.entity})."
             )
@@ -123,9 +112,9 @@ def clear_demo_records(session: Session) -> int:
 
     _ensure_no_unmarked_references(session, ids_by_table)
     deleted_count = 0
-    for model in _DEMO_MODELS_TO_DELETE:
-        record_ids = ids_by_table.get(model.__tablename__, set())
-        sorted_ids = sorted(record_ids)
+    for table in _DEMO_TABLES:
+        model = _MODEL_BY_TABLE[table.name]
+        sorted_ids = sorted(ids_by_table.get(table.name, ()))
         for start in range(0, len(sorted_ids), 500):
             result = session.execute(
                 delete(model).where(model.id.in_(sorted_ids[start:start + 500]))
@@ -236,15 +225,15 @@ def _ensure_current_database_is_demo_only(session: Session) -> None:
     for entity, record_id in markers:
         demo_ids_by_table[entity].add(record_id)
 
-    for model in _DEMO_MODELS_TO_DELETE:
-        if model is Audit:
+    for table in _DEMO_TABLES:
+        if table.name == Audit.__tablename__:
             continue
-        existing_ids = set(session.scalars(select(model.id)))
-        unmarked_ids = existing_ids - demo_ids_by_table.get(model.__tablename__, set())
+        existing_ids = set(session.scalars(select(table.c.id)))
+        unmarked_ids = existing_ids - demo_ids_by_table.get(table.name, set())
         if unmarked_ids:
             raise ValueError(
                 "A importação foi bloqueada para preservar registros sem marca "
-                f"demo=True na tabela {model.__tablename__}. Apague-os ou faça a "
+                f"demo=True na tabela {table.name}. Apague-os ou faça a "
                 "classificação manual antes de importar."
             )
 

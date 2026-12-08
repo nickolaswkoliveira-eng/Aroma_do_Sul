@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from html import escape
 from collections.abc import Callable, Sequence
 from sqlalchemy import func, select
@@ -9,22 +9,44 @@ from components.charts import meter_html, sparkline_svg
 from components.layout import asset_uri, section_heading, steam_particles
 from models.entities import CashMovement, CashSession, Order, OrderItem, Payable, Product, Stock
 from services.domain import cash_balance, cash_summary, cmv_for_period, purchase_recommendations, stock_level
-from utils.clock import local_now, local_today
+from utils.clock import day_range, local_now, local_today
 from utils.formatting import currency
 
 
 SALE_METHODS = ("Dinheiro", "Pix", "Crédito", "Débito")
+DEFAULT_PRODUCTION_MINUTES = 15
 
 
-def _sales_total_for_day(session: Session, target_day) -> float:
-    return float(session.scalar(
-        select(func.coalesce(func.sum(CashMovement.amount), 0)).where(
+def _sales_by_day(session: Session, start: date, end: date) -> list[float]:
+    """Recebimentos de comandas por dia, de `start` a `end` (dias sem venda valem 0), numa única consulta."""
+    day = func.date(CashMovement.created_at)
+    rows = session.execute(
+        select(day, func.coalesce(func.sum(CashMovement.amount), 0)).where(
             CashMovement.movement_type == "Entrada",
             CashMovement.method.in_(SALE_METHODS),
             CashMovement.description.like("Comanda #%"),
-            func.date(CashMovement.created_at) == target_day,
-        )
-    ) or 0)
+            *day_range(CashMovement.created_at, start, end),
+        ).group_by(day)
+    ).all()
+    # SQLite devolve a data como texto; PostgreSQL, como date.
+    by_day = {date.fromisoformat(str(value)[:10]): float(total or 0) for value, total in rows}
+    return [by_day.get(start + timedelta(days=offset), 0.0) for offset in range((end - start).days + 1)]
+
+
+def _average_production_minutes(session: Session, today: date) -> float:
+    rows = session.execute(select(Order.started_at, Order.ready_at).where(
+        Order.started_at.is_not(None), Order.ready_at.is_not(None), Order.status != "Cancelado",
+        *day_range(Order.created_at, today - timedelta(days=29), today))).all()
+    if not rows:
+        return DEFAULT_PRODUCTION_MINUTES
+    return sum((ready - started).total_seconds() for started, ready in rows) / len(rows) / 60
+
+
+def _slow_orders(session: Session, now: datetime, average: float) -> int:
+    """Pedidos em preparo há mais de 150% do tempo médio, de qualquer dia (não só os criados hoje)."""
+    started = session.scalars(select(Order.started_at).where(
+        Order.status == "Em preparo", Order.started_at.is_not(None))).all()
+    return sum((now - moment).total_seconds() / 60 > average * 1.5 for moment in started)
 
 
 def render_operational_home(session: Session, user_name: str, available_pages: Sequence[str],
@@ -62,11 +84,11 @@ def _render_operational_home_summary(session: Session, available_pages: Sequence
     summary = []
     extras: dict[str, str] = {}
     if "Visão geral" in available_pages or "Relatórios" in available_pages:
-        revenue = _sales_total_for_day(session, today)
+        week = _sales_by_day(session, today - timedelta(days=6), today)  # 1 consulta (antes: 7)
+        revenue = week[-1]
         destination = "Visão geral" if "Visão geral" in available_pages else "Relatórios"
         summary.append(("Vendas hoje", currency(revenue), "Total recebido no caixa por comandas",
                         "Ver indicadores", destination, False))
-        week = [_sales_total_for_day(session, today - timedelta(days=offset)) for offset in range(6, 0, -1)] + [revenue]
         extras["Vendas hoje"] = (sparkline_svg(week, "sales", "últimos 7 dias")
                                  or '<div class="kpi-spark kpi-spark--empty"><span class="kpi-spark-label">sem vendas nos últimos 7 dias</span></div>')
     active_orders = session.scalar(select(func.count(Order.id)).where(
@@ -120,31 +142,28 @@ def render(session: Session) -> None:
     section_heading("Visão geral", "Indicadores gerenciais do negócio")
     today = local_today()
     yesterday = today - timedelta(days=1)
-    revenue = _sales_total_for_day(session, today)
-    yesterday_revenue = _sales_total_for_day(session, yesterday)
+    # Faturamento de hoje, de ontem e média dos 7 dias anteriores na MESMA base (recebimentos no caixa).
+    history = _sales_by_day(session, today - timedelta(days=7), today)
+    revenue, yesterday_revenue = history[-1], history[-2]
     in_progress = session.scalar(select(func.count(Order.id)).where(Order.status.in_(("Recebido", "Em preparo")))) or 0
     waiting = session.scalar(select(func.count(Order.id)).where(Order.status == "Recebido")) or 0
-    completed = session.scalar(select(func.count(Order.id)).where(Order.status == "Finalizado",
-                                                                    func.date(Order.finished_at) == today)) or 0
-    yesterday_completed = session.scalar(select(func.count(Order.id)).where(Order.status == "Finalizado",
-                                                                             func.date(Order.finished_at) == yesterday)) or 0
+    completed = session.scalar(select(func.count(Order.id)).where(
+        Order.status == "Finalizado", *day_range(Order.finished_at, today, today))) or 0
+    yesterday_completed = session.scalar(select(func.count(Order.id)).where(
+        Order.status == "Finalizado", *day_range(Order.finished_at, yesterday, yesterday))) or 0
     cash = session.scalar(select(CashSession).where(CashSession.is_open.is_(True)))
     stock_rows = session.execute(select(Stock.quantity, Stock.minimum_quantity)).all()
     stock_levels = [stock_level(quantity, minimum) for quantity, minimum in stock_rows]
     critical = sum(level in ("Zerado", "Crítico") for level in stock_levels)
     attention = sum(level == "Atenção" for level in stock_levels)
-    today_orders = session.scalars(select(Order).where(
-        func.date(Order.created_at) == today, Order.status != "Cancelado")).all()
     top_product = session.execute(select(Product.name, func.sum(OrderItem.quantity).label("units"))
                                   .join(OrderItem, OrderItem.product_id == Product.id)
                                   .join(Order, Order.id == OrderItem.order_id)
-                                  .where(func.date(Order.created_at) == today, Order.status != "Cancelado")
-                                  .group_by(Product.id).order_by(func.sum(OrderItem.quantity).desc()).limit(1)).first()
+                                  .where(*day_range(Order.created_at, today, today), Order.status != "Cancelado")
+                                  .group_by(Product.id, Product.name)
+                                  .order_by(func.sum(OrderItem.quantity).desc()).limit(1)).first()
     revenue_trend = ""
-    previous_7_days = session.scalar(select(func.coalesce(func.sum(Order.total), 0)).where(
-        func.date(Order.created_at) >= today - timedelta(days=7), func.date(Order.created_at) < today,
-        Order.status != "Cancelado")) or 0
-    average_day = float(previous_7_days) / 7
+    average_day = sum(history[:-1]) / 7
     if average_day:
         change = (float(revenue) - average_day) / average_day
         revenue_trend = f"{'↑' if change >= 0 else '↓'} {abs(change):.0%} vs média de 7 dias"
@@ -189,13 +208,7 @@ def render(session: Session) -> None:
             with column:
                 st.metric(f"CMV · {label}", "—", help="Nenhuma venda no período")
 
-    recent_production = session.scalars(select(Order).where(
-        Order.started_at.is_not(None), Order.ready_at.is_not(None),
-        func.date(Order.created_at) >= today - timedelta(days=30))).all()
-    average_production = (sum((order.ready_at - order.started_at).total_seconds() / 60
-                              for order in recent_production) / len(recent_production)) if recent_production else 15
-    slow_orders = [order for order in today_orders if order.status == "Em preparo" and order.started_at
-                   and (local_now() - order.started_at).total_seconds() / 60 > average_production * 1.5]
+    slow_orders = _slow_orders(session, local_now(), _average_production_minutes(session, today))
     due_soon = session.scalar(select(func.count(Payable.id)).where(
         Payable.status.in_(("Aberto", "Vencido")),
         Payable.due_date <= today + timedelta(days=7))) or 0
@@ -205,7 +218,7 @@ def render(session: Session) -> None:
     if attention:
         attention_items.append((":material/warning:", f"{attention} produto(s) em atenção no estoque."))
     if slow_orders:
-        attention_items.append((":material/timer:", f"{len(slow_orders)} pedido(s) ultrapassaram 150% do tempo médio de produção."))
+        attention_items.append((":material/timer:", f"{slow_orders} pedido(s) ultrapassaram 150% do tempo médio de produção."))
     if due_soon:
         attention_items.append((":material/receipt_long:", f"{due_soon} conta(s) vencida(s) ou com vencimento nos próximos 7 dias."))
     if month_metrics["revenue"] and month_metrics["ratio"] > .35:

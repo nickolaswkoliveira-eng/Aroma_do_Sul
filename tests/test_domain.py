@@ -19,9 +19,9 @@ from services.domain import (
 )
 from services.demo_data import DEMO_MARKER, populate_demo_data
 from services.demo_environment import clear_demo_records
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 from components.charts import apply_chart_theme, format_sales_series
-from pages.dashboard import _sales_total_for_day
+from pages.dashboard import _sales_by_day
 from utils.clock import local_now, local_today
 from utils.formatting import date_only, date_time, time_only
 
@@ -112,7 +112,7 @@ class DomainTests(unittest.TestCase):
             ),
             0,
         )
-        self.assertEqual(_sales_total_for_day(self.session, local_today()), received)
+        self.assertEqual(_sales_by_day(self.session, local_today(), local_today()), [received])
         clear_demo_records(self.session)
         self.session.commit()
         self.assertEqual(

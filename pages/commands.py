@@ -8,7 +8,7 @@ from components.layout import confirm_action, flash, metric_card, section_headin
 from models.entities import CashSession, Comanda, ComandaOrder, Customer, Order, OrderItem, Product
 from services.domain import (
     PAYMENT_METHODS, apply_comanda_discount, assign_comanda_table, close_comanda,
-    comanda_balance, discount_from_percent, equal_share, receive_comanda_payment,
+    comanda_balances, discount_from_percent, equal_share, receive_comanda_payment,
     remove_comanda_discount,
 )
 from services.manager_pin import has_manager_pin
@@ -75,7 +75,7 @@ def _render_discount_panel(session: Session, comanda: Comanda, balance: dict[str
         try:
             amount = discount_from_percent(balance["subtotal"], value) if kind == "%" else value
             apply_comanda_discount(session, comanda, amount, reason_text, pin, _acting_user())
-            st.toast(f"Desconto de {currency(amount)} aplicado.")
+            flash(f"Desconto de {currency(amount)} aplicado.", "🏷️")  # st.toast se perdia no st.rerun()
             st.rerun()
         except ValueError as error:
             st.error(str(error))
@@ -134,9 +134,9 @@ def _render_payment_panel(session: Session, comanda: Comanda, balance: dict[str,
             if mode == "Dividir igualmente":
                 st.session_state[f"comanda_split_left_{comanda.id}"] = max(people - 1, 1)
             if result["closed"]:
-                st.toast(f"Comanda #{comanda.id} fechada. Recebido {currency(result['amount'])}.")
+                flash(f"Comanda #{comanda.id} fechada. Recebido {currency(result['amount'])}.", ":material/receipt_long:")
             else:
-                st.toast(f"Recebido {currency(result['amount'])}. Falta {currency(result['remaining'])}.")
+                flash(f"Recebido {currency(result['amount'])}. Falta {currency(result['remaining'])}.", ":material/payments:")
             st.rerun()
         except ValueError as error:
             st.error(str(error))
@@ -150,11 +150,6 @@ def _render_checkout(session: Session, comanda: Comanda, balance: dict[str, floa
         _render_discount_panel(session, comanda, balance)
         st.divider()
         _render_payment_panel(session, comanda, balance, blocked)
-
-
-def _customer_label(session: Session, comanda: Comanda) -> str:
-    customer = session.get(Customer, comanda.customer_id) if comanda.customer_id else None
-    return customer.name if customer else "Cliente sem cadastro"
 
 
 TABLE_STYLE = {
@@ -295,6 +290,7 @@ def render(
         comanda.id: _comanda_pending_orders(comanda, links_by_comanda, orders_by_id)
         for comanda in open_comandas
     }
+    balances = comanda_balances(session, open_comandas)  # 1 consulta para todas (antes: 1 por comanda, 2× no lote)
 
     if can_close:
         with st.expander("Finalização em lote por mesa"):
@@ -311,7 +307,7 @@ def render(
                 batch_labels = {
                     comanda.id: (
                         f"Mesa {comanda.table_number:02d} · Comanda #{comanda.id} · "
-                        f"{currency(comanda_balance(session, comanda)['remaining'])}"
+                        f"{currency(balances[comanda.id]['remaining'])}"
                     )
                     for comanda in ready
                 }
@@ -340,12 +336,7 @@ def render(
                         if target is None:
                             continue
                         try:
-                            close_comanda(
-                                session,
-                                target,
-                                batch_method,
-                                st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
-                            )
+                            close_comanda(session, target, batch_method, _acting_user())
                             closed.append(target.id)
                         except ValueError as error:
                             errors.append(f"Comanda #{target.id}: {error}")
@@ -377,7 +368,7 @@ def render(
             table_label = f"Mesa {comanda.table_number:02d}" if comanda.table_number is not None else "Sem mesa"
             st.markdown(f"### Comanda #{comanda.id} · {table_label} · {escape(customer_name)}")
             st.caption(f"Aberta às {date_time(comanda.created_at)}")
-            balance = comanda_balance(session, comanda)
+            balance = balances[comanda.id]
             st.markdown(f"**Total da conta · {currency(balance['subtotal'])}**")
             if balance["discount"] > 0 or balance["paid"] > 0:
                 st.caption(f"Falta pagar {currency(balance['remaining'])}")
@@ -405,10 +396,7 @@ def render(
                         width="stretch",
                         disabled=not cash_is_open,
                     ):
-                        st.session_state["orders.comanda_target"] = comanda.id
-                        st.session_state.active_page = "Pedidos"
-                        st.query_params["pagina"] = "Pedidos"
-                        st.rerun()
+                        _go_to_orders(comanda_id=comanda.id)
             else:
                 actions[0].caption("Sem permissão para adicionar pedidos.")
             with actions[1]:
@@ -425,12 +413,7 @@ def render(
                 )
                 if st.button("Salvar mesa", key=f"comanda_table_save_{comanda.id}", width="stretch"):
                     try:
-                        assign_comanda_table(
-                            session,
-                            comanda,
-                            table_number,
-                            st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
-                        )
+                        assign_comanda_table(session, comanda, table_number, _acting_user())
                         flash("Mesa atualizada.", "🪑")
                         st.rerun()
                     except ValueError as error:

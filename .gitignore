@@ -1,0 +1,21 @@
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.venv/
+cafeteria.db
+cafeteria_demo.db*
+backups/
+*.sqlite3
+*.sqlite
+.env
+.env.*
+!.env.example
+secrets.toml
+.streamlit/secrets.toml
+*.bak
+# gerados localmente
+.cograph/
+mapa_neural.html
+gerar_mapa.py
+PowerShell tool output*.txt
+.codegraphy/*

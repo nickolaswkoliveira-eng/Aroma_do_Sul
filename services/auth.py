@@ -1,9 +1,11 @@
+from collections.abc import Callable
 from datetime import timedelta
 import hashlib
 import secrets
 
 from passlib.hash import pbkdf2_sha256
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from config import AUTH_SESSION_TTL_DAYS
@@ -32,29 +34,43 @@ ROLE_PERMISSIONS = {
     "COZINHA": ["kitchen:view", "orders:status"],
 }
 MAX_ACTIVE_SESSIONS_PER_USER = 4
+MAX_LOGIN_FAILURES = 5
+LOGIN_LOCK_MINUTES = 15
+USERNAME_MAX_LENGTH = 80  # usuarios.username, auditoria_login.username e auditoria.responsible
+ADMIN_ROLE = "ADMINISTRADOR"
+PASSWORD_MIN_LENGTH = 12
+# Hash de uma senha aleatória: usuário inexistente custa o mesmo tempo que senha errada (sem enumeração por tempo).
+_DUMMY_PASSWORD_HASH = pbkdf2_sha256.hash(secrets.token_urlsafe(16))
 
 
 def seed_access_control(session: Session) -> None:
-    for role_name in ROLE_PERMISSIONS:
-        role = session.scalar(select(Role).where(Role.name == role_name))
-        if role is None:
-            role = Role(name=role_name, description=f"Perfil {role_name.lower()}")
-            session.add(role)
+    """Sincroniza perfis e permissões com ROLE_PERMISSIONS (o código é a fonte da verdade).
+
+    Também revoga vínculos que saíram do código: antes eles ficavam valendo para sempre no banco.
+    Poucas consultas no total, em vez de uma por perfil, permissão e vínculo.
+    """
+    roles = {role.name: role for role in session.scalars(select(Role).where(Role.name.in_(ROLE_PERMISSIONS)))}
+    for role_name in ROLE_PERMISSIONS.keys() - roles.keys():
+        roles[role_name] = Role(name=role_name, description=f"Perfil {role_name.lower()}")
+        session.add(roles[role_name])
+    wanted_keys = {key for keys in ROLE_PERMISSIONS.values() for key in keys if key != "*"}
+    permissions = {p.key: p for p in session.scalars(select(Permission).where(Permission.key.in_(wanted_keys)))}
+    for key in sorted(wanted_keys - permissions.keys()):
+        permissions[key] = Permission(key=key, description=key.replace(":", " ").replace("_", " ").title())
+        session.add(permissions[key])
     session.flush()
-    for key in sorted({permission for values in ROLE_PERMISSIONS.values() for permission in values if permission != "*"}):
-        if session.scalar(select(Permission).where(Permission.key == key)) is None:
-            session.add(Permission(key=key, description=key.replace(":", " ").replace("_", " ").title()))
-    session.commit()
-    for role_name, keys in ROLE_PERMISSIONS.items():
-        if role_name == "ADMINISTRADOR":
-            continue
-        role = session.scalar(select(Role).where(Role.name == role_name))
-        for key in keys:
-            permission = session.scalar(select(Permission).where(Permission.key == key))
-            assigned = session.scalar(select(RolePermission).where(
-                RolePermission.role_id == role.id, RolePermission.permission_id == permission.id))
-            if assigned is None:
-                session.add(RolePermission(role_id=role.id, permission_id=permission.id))
+
+    wanted_pairs = {(roles[role_name].id, permissions[key].id)
+                    for role_name, keys in ROLE_PERMISSIONS.items() if role_name != ADMIN_ROLE for key in keys}
+    managed_role_ids = [roles[name].id for name in ROLE_PERMISSIONS if name != ADMIN_ROLE]
+    existing = session.execute(select(RolePermission.id, RolePermission.role_id, RolePermission.permission_id)
+                               .where(RolePermission.role_id.in_(managed_role_ids))).all()
+    existing_pairs = {(role_id, permission_id) for _, role_id, permission_id in existing}
+    stale_ids = [row_id for row_id, role_id, permission_id in existing if (role_id, permission_id) not in wanted_pairs]
+    if stale_ids:
+        session.execute(delete(RolePermission).where(RolePermission.id.in_(stale_ids)))
+    session.add_all(RolePermission(role_id=role_id, permission_id=permission_id)
+                    for role_id, permission_id in wanted_pairs - existing_pairs)
     session.commit()
 
 
@@ -69,31 +85,49 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
+def user_permissions(session: Session, user: User) -> frozenset[str]:
+    """Todas as permissões do usuário em UMA consulta. ADMINISTRADOR recebe {"*"}."""
+    if not user.role_id:
+        return frozenset()
+    rows = session.execute(
+        select(Role.name, Permission.key)
+        .select_from(Role)
+        .outerjoin(RolePermission, RolePermission.role_id == Role.id)
+        .outerjoin(Permission, Permission.id == RolePermission.permission_id)
+        .where(Role.id == user.role_id)
+    ).all()
+    if not rows:
+        return frozenset()
+    if rows[0][0] == ADMIN_ROLE:
+        return frozenset({"*"})
+    return frozenset(key for _, key in rows if key is not None)
+
+
+def permission_checker(session: Session, user: User) -> Callable[[str], bool]:
+    """Para checar várias permissões seguidas (menu): carrega uma vez, responde em memória."""
+    granted = user_permissions(session, user)
+    return lambda permission: "*" in granted or permission in granted
+
+
 def can_access(session: Session, user: User, permission: str) -> bool:
-    role = session.get(Role, user.role_id) if user.role_id else None
-    if role is None:
-        return False
-    if role.name == "ADMINISTRADOR":
-        return True
-    permission_row = session.scalar(select(Permission).where(Permission.key == permission))
-    if permission_row is None:
-        return False
-    return session.scalar(select(RolePermission.id).where(
-        RolePermission.role_id == role.id, RolePermission.permission_id == permission_row.id)) is not None
+    return permission_checker(session, user)(permission)
 
 
 def authenticate(session: Session, username: str, password: str) -> User | None:
-    cutoff = local_now() - timedelta(minutes=15)
+    username = (username or "").strip()[:USERNAME_MAX_LENGTH]
+    cutoff = local_now() - timedelta(minutes=LOGIN_LOCK_MINUTES)
     failed_attempts = session.scalar(select(func.count(LoginAudit.id)).where(
         LoginAudit.username == username,
         LoginAudit.success.is_(False),
         LoginAudit.created_at >= cutoff,
     )) or 0
-    if failed_attempts >= 5:
-        raise ValueError("Muitas tentativas inválidas. Aguarde 15 minutos antes de tentar novamente.")
+    if failed_attempts >= MAX_LOGIN_FAILURES:
+        raise ValueError(f"Muitas tentativas inválidas. Aguarde {LOGIN_LOCK_MINUTES} minutos antes de tentar novamente.")
 
-    user = session.scalar(select(User).where(User.username == username, User.active.is_(True)))
-    success = bool(user and verify_password(password, user.password_hash))
+    user = session.scalar(select(User).where(User.username == username, User.active.is_(True))) if username else None
+    # Sempre roda o PBKDF2, exista o usuário ou não: o tempo de resposta não revela quem está cadastrado.
+    password_ok = verify_password(password or "", user.password_hash if user else _DUMMY_PASSWORD_HASH)
+    success = user is not None and password_ok
     session.add(LoginAudit(username=username, success=success))
     session.add(Audit(responsible=username or "DESCONHECIDO",
                       action="Login realizado" if success else "Tentativa de login inválida"))
@@ -117,6 +151,9 @@ def issue_user_session(session: Session, user: User, user_agent: str = "") -> st
         last_seen_at=now,
         expires_at=now + timedelta(days=AUTH_SESSION_TTL_DAYS),
     ))
+    # O app usa autoflush=False: sem este flush a sessão nova não aparece na consulta abaixo
+    # e o usuário fica com MAX + 1 sessões ativas.
+    session.flush()
     active_sessions = session.scalars(
         select(UserSession)
         .where(
@@ -166,18 +203,79 @@ def revoke_user_session(session: Session, token: str) -> None:
     session.commit()
 
 
+def _revoke_all_sessions(session: Session, user_id: int) -> None:
+    session.execute(update(UserSession).where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
+                    .values(revoked_at=local_now()).execution_options(synchronize_session=False))
+
+
+def reset_user_password(session: Session, user: User, new_password: str, responsible: str) -> None:
+    """Troca a senha e derruba as sessões abertas: se a senha vazou, quem já entrou sai junto."""
+    if len((new_password or "").strip()) < PASSWORD_MIN_LENGTH:
+        raise ValueError(f"A nova senha precisa ter ao menos {PASSWORD_MIN_LENGTH} caracteres.")
+    user.password_hash = hash_password(new_password)
+    _revoke_all_sessions(session, user.id)
+    session.add(Audit(responsible=responsible[:80], action="Senha de usuário redefinida",
+                      details=f"{user.username} · sessões abertas encerradas"))
+    session.commit()
+
+
+def _other_active_admins(session: Session, user_id: int) -> int:
+    return session.scalar(
+        select(func.count(User.id)).join(Role, Role.id == User.role_id)
+        .where(Role.name == ADMIN_ROLE, User.active.is_(True), User.id != user_id)) or 0
+
+
+def update_user_access(session: Session, user: User, *, role_id: int | None = None, active: bool | None = None,
+                       responsible: str, acting_user_id: int | None = None) -> None:
+    """Altera perfil e/ou situação garantindo que sempre reste um administrador ativo."""
+    if active is False and acting_user_id is not None and user.id == acting_user_id:
+        raise ValueError("Você não pode bloquear o próprio usuário.")
+    new_role = session.get(Role, role_id) if role_id is not None else None
+    if role_id is not None and new_role is None:
+        raise ValueError("Perfil não encontrado.")
+    current_role = session.get(Role, user.role_id) if user.role_id else None
+    target_role = new_role or current_role
+    target_active = user.active if active is None else active
+    was_admin = bool(user.active and current_role and current_role.name == ADMIN_ROLE)
+    stays_admin = bool(target_active and target_role and target_role.name == ADMIN_ROLE)
+    if was_admin and not stays_admin and not _other_active_admins(session, user.id):
+        raise ValueError("Este é o único administrador ativo: cadastre ou ative outro antes de alterá-lo.")
+    changes = []
+    if new_role is not None and new_role.id != user.role_id:
+        user.role_id = new_role.id
+        changes.append(f"perfil {new_role.name}")
+    if active is not None and active != user.active:
+        user.active = active
+        changes.append("ativado" if active else "bloqueado")
+        if not active:
+            _revoke_all_sessions(session, user.id)
+    if not changes:
+        return
+    session.add(Audit(responsible=responsible[:80], action="Acesso de usuário alterado",
+                      details=f"{user.username}: {', '.join(changes)}"))
+    session.commit()
+
+
 def create_user(session: Session, username: str, full_name: str, password: str, role_name: str,
                 responsible: str = "SISTEMA_HOMOLOGACAO") -> User:
-    if not username.strip() or not full_name.strip() or len(password) < 12:
-        raise ValueError("Informe usuário, nome e senha com ao menos 12 caracteres.")
-    if session.scalar(select(User.id).where(User.username == username.strip())):
+    username, full_name = username.strip(), full_name.strip()
+    if not username or not full_name or len(password.strip()) < PASSWORD_MIN_LENGTH:
+        raise ValueError(f"Informe usuário, nome e senha com ao menos {PASSWORD_MIN_LENGTH} caracteres.")
+    if len(username) > USERNAME_MAX_LENGTH or len(full_name) > 120:
+        raise ValueError(f"Usuário até {USERNAME_MAX_LENGTH} caracteres e nome até 120.")
+    if session.scalar(select(User.id).where(User.username == username)):
         raise ValueError("Este usuário já está cadastrado.")
     role = session.scalar(select(Role).where(Role.name == role_name))
     if role is None:
         raise ValueError("Perfil não encontrado.")
-    user = User(username=username.strip(), full_name=full_name.strip(), password_hash=hash_password(password),
+    user = User(username=username, full_name=full_name, password_hash=hash_password(password),
                 role_id=role.id, active=True)
     session.add(user)
-    session.add(Audit(responsible=responsible, action="Usuário cadastrado", details=f"{username.strip()} · {role_name}"))
-    session.commit()
+    session.add(Audit(responsible=responsible, action="Usuário cadastrado", details=f"{username} · {role_name}"))
+    try:
+        session.commit()
+    except IntegrityError:
+        # Dois cadastros simultâneos do mesmo usuário: a constraint unique decide; a tela recebe ValueError.
+        session.rollback()
+        raise ValueError("Este usuário já está cadastrado.") from None
     return user

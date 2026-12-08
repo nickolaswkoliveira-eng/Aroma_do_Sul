@@ -6,12 +6,38 @@ from sqlalchemy.orm import Session
 import streamlit as st
 
 from components.layout import confirm_action, flash, metric_card, section_heading
-from models.entities import CashMovement, CashSession, Comanda, ComandaOrder, Order, OrderItem, OwnConsumption, Product
+from models.entities import (
+    CashMovement, CashSession, Comanda, ComandaOrder, ComandaPayment, Order, OrderItem, OwnConsumption, Product,
+)
 from services.domain import (
-    CASH_SALE_METHODS, add_cash_movement, cash_balance, cash_summary, close_cash, open_cash, register_own_consumption,
+    CASH_SALE_METHODS, add_cash_movement, cash_summary, close_cash, open_cash, register_own_consumption,
 )
 from utils.formatting import currency, date_time
 from utils.session_state import persistent_number_input, persistent_segmented_control, persistent_text_input
+
+
+def _payment_methods(session: Session, comanda_ids: set[int], movements: list[CashMovement]) -> dict[int, str]:
+    """Formas de pagamento de cada comanda, pela tabela de pagamentos (vale mesmo se pagou em outro turno).
+
+    Antes só se olhavam os lançamentos DESTE turno, pelo texto "Comanda #N": uma comanda finalizada neste
+    turno e paga no seguinte saía com forma "-". O texto continua como reserva para comandas antigas
+    (anteriores à tabela comanda_pagamentos).
+    """
+    methods: dict[int, list[str]] = {}
+    if comanda_ids:
+        for comanda_id, method in session.execute(
+            select(ComandaPayment.comanda_id, ComandaPayment.method)
+            .where(ComandaPayment.comanda_id.in_(comanda_ids)).order_by(ComandaPayment.id)
+        ):
+            methods.setdefault(comanda_id, []).append(method)
+    legacy: dict[int, list[str]] = {}
+    for movement in movements:
+        code = movement.description.removeprefix("Comanda #").strip()
+        if movement.description.startswith("Comanda #") and code.isdigit():
+            legacy.setdefault(int(code), []).append(movement.method)
+    for comanda_id, value in legacy.items():
+        methods.setdefault(comanda_id, value)
+    return {comanda_id: " + ".join(dict.fromkeys(value)) for comanda_id, value in methods.items()}
 
 
 def _build_cash_close_excel(session: Session, cash_session: CashSession) -> bytes:
@@ -22,17 +48,6 @@ def _build_cash_close_excel(session: Session, cash_session: CashSession) -> byte
         .where(CashMovement.cash_session_id == cash_session.id)
         .order_by(CashMovement.created_at)
     ).all()
-    methods_by_comanda: dict[int, list[str]] = {}
-    for movement in movements:
-        if movement.description.startswith("Comanda #"):
-            try:
-                comanda_id = int(movement.description.split("#", 1)[1].strip())
-            except ValueError:
-                continue
-            methods_by_comanda.setdefault(comanda_id, []).append(movement.method)
-    payment_by_comanda = {
-        comanda_id: " + ".join(dict.fromkeys(methods)) for comanda_id, methods in methods_by_comanda.items()
-    }
     orders = session.scalars(
         select(Order).where(
             Order.status == "Finalizado",
@@ -44,6 +59,7 @@ def _build_cash_close_excel(session: Session, cash_session: CashSession) -> byte
     order_ids = [order.id for order in orders]
     links = session.scalars(select(ComandaOrder).where(ComandaOrder.order_id.in_(order_ids))).all() if order_ids else []
     comanda_by_order = {link.order_id: link.comanda_id for link in links}
+    payment_by_comanda = _payment_methods(session, set(comanda_by_order.values()), movements)
     order_items = session.scalars(select(OrderItem).where(OrderItem.order_id.in_(order_ids))).all() if order_ids else []
     items_by_order: dict[int, list[OrderItem]] = {}
     product_ids: set[int] = set()
@@ -263,7 +279,7 @@ def _render_movement_form(session: Session, cash: CashSession) -> None:
                 st.error(str(error))
 
 
-def _render_close_section(session: Session, cash: CashSession, summary: dict, balance: float) -> None:
+def _render_close_section(session: Session, cash: CashSession, summary: dict) -> None:
     open_comandas = session.scalar(select(func.count(Comanda.id)).where(Comanda.status == "Aberta")) or 0
     with st.expander("Fechar caixa", icon=":material/lock:", expanded=False):
         expected = summary["expected_cash"]
@@ -285,7 +301,7 @@ def _render_close_section(session: Session, cash: CashSession, summary: dict, ba
             st.warning(f"Há {open_comandas} comanda(s) aberta(s). Com o caixa fechado não é possível receber nem lançar pedidos.")
 
         def _close_current_cash() -> None:
-            final = close_cash(session, cash, float(counted), notes)
+            close_cash(session, cash, float(counted), notes, _acting_user())
             st.session_state["cash.last_closed_id"] = cash.id
             flash(f"Caixa fechado. Gaveta: {_difference_text(difference)[0].lower()}.", ":material/lock:")
 
@@ -305,8 +321,7 @@ def render(session: Session) -> None:
     if cash is None:
         _render_closed(session)
         return
-    summary = cash_summary(session, cash)
-    balance = cash_balance(session, cash)
+    summary = cash_summary(session, cash)  # o saldo contábil (cash_balance) era lido e nunca usado
     cards = st.columns(4)
     with cards[0]:
         metric_card("Dinheiro na gaveta", currency(summary["expected_cash"]), "O que deve ter em notas e moedas", prominent=True)
@@ -332,6 +347,6 @@ def render(session: Session) -> None:
         if len(movements) > LIST_LIMIT:
             with st.expander(f"Ver todos os {len(movements)} movimentos"):
                 st.dataframe(_movement_rows(movements), width="stretch", hide_index=True)
-    _render_close_section(session, cash, summary, balance)
+    _render_close_section(session, cash, summary)
     with st.expander("Consumo próprio (baixa de estoque, não mexe no caixa)"):
         _render_own_consumption(session)

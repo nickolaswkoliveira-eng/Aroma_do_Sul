@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from database.connection import Base
 from models.entities import Payable, Product, Purchase, Stock, StockMovement
 from services.domain import product_unit_costs, register_purchase, weighted_average_cost
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 
 
 class WeightedAverageTests(unittest.TestCase):

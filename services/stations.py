@@ -60,11 +60,17 @@ def rename_station(session: Session, station: Station, name: str) -> None:
 
 
 def set_station_active(session: Session, station: Station, active: bool) -> None:
-    if not active and len(active_stations(session)) <= 1:
-        raise ValueError("Mantenha ao menos uma estação ativa.")
+    if not active and station.active:
+        active_count = session.scalar(select(func.count(Station.id)).where(Station.active.is_(True))) or 0
+        if active_count <= 1:
+            raise ValueError("Mantenha ao menos uma estação ativa.")
     station.active = active
     session.commit()
 
 
-def products_in_station(session: Session, station: Station) -> int:
-    return session.scalar(select(func.count(Product.id)).where(Product.station_id == station.id)) or 0
+def product_counts_by_station(session: Session) -> dict[int, int]:
+    """{station_id: quantidade de produtos} em uma consulta (produtos sem estação ficam de fora)."""
+    return dict(session.execute(
+        select(Product.station_id, func.count(Product.id))
+        .where(Product.station_id.is_not(None)).group_by(Product.station_id)
+    ).all())

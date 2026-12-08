@@ -4,19 +4,22 @@ Cada regra é uma função pequena `(session, today) -> list[Insight]`, independ
 sem dependência de Streamlit, para poder ser testada isoladamente. `collect_insights` executa
 todas e devolve o resultado ordenado por severidade.
 """
+import logging
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import combinations
 
-from sqlalchemy import func, select
+from sqlalchemy import extract, func, select
 from sqlalchemy.orm import Session
 
 from models.entities import Comanda, Order, OrderItem, Payable, Product, RecipeItem
 from services.domain import cmv_for_period, product_unit_costs, purchase_recommendations
-from utils.clock import local_today
+from utils.clock import day_range, local_today
 from utils.formatting import currency
+
+logger = logging.getLogger(__name__)
 
 CRITICAL, WARNING, OPPORTUNITY, INFO = "Crítico", "Atenção", "Oportunidade", "Informativo"
 SEVERITY_ORDER = {CRITICAL: 0, WARNING: 1, OPPORTUNITY: 2, INFO: 3}
@@ -44,10 +47,18 @@ class Insight:
     action_label: str = ""
 
 
+def _window(today: date) -> tuple[date, date]:
+    """Os últimos WINDOW_DAYS dias, contando hoje (30 dias, não 31)."""
+    return today - timedelta(days=WINDOW_DAYS - 1), today
+
+
+def _sold_between(start: date, end: date) -> tuple:
+    return (*day_range(Order.created_at, start, end), Order.status != "Cancelado")
+
+
 def _revenue(session: Session, start: date, end: date) -> float:
-    return float(session.scalar(select(func.coalesce(func.sum(Order.total), 0)).where(
-        func.date(Order.created_at) >= start, func.date(Order.created_at) <= end,
-        Order.status != "Cancelado")) or 0)
+    return float(session.scalar(
+        select(func.coalesce(func.sum(Order.total), 0)).where(*_sold_between(start, end))) or 0)
 
 
 def week_comparison_window(today: date) -> tuple[date, date, date, date]:
@@ -82,7 +93,7 @@ def rule_top_product(session: Session, today: date) -> list[Insight]:
     top = session.execute(
         select(Product.id, Product.name, revenue_expr.label("revenue"))
         .join(OrderItem, OrderItem.product_id == Product.id).join(Order, Order.id == OrderItem.order_id)
-        .where(func.date(Order.created_at) == today, Order.status != "Cancelado")
+        .where(*_sold_between(today, today))
         .group_by(Product.id, Product.name).order_by(revenue_expr.desc()).limit(1)
     ).first()
     total = _revenue(session, today, today)
@@ -101,11 +112,9 @@ def rule_top_product(session: Session, today: date) -> list[Insight]:
 
 
 def rule_combo(session: Session, today: date) -> list[Insight]:
-    start = today - timedelta(days=WINDOW_DAYS)
     rows = session.execute(
         select(OrderItem.order_id, OrderItem.product_id).join(Order, Order.id == OrderItem.order_id)
-        .where(func.date(Order.created_at) >= start, func.date(Order.created_at) <= today,
-               Order.status != "Cancelado")).all()
+        .where(*_sold_between(*_window(today)))).all()
     baskets: dict[int, set[int]] = {}
     for order_id, product_id in rows:
         baskets.setdefault(order_id, set()).add(product_id)
@@ -138,13 +147,11 @@ def rule_combo(session: Session, today: date) -> list[Insight]:
 
 
 def rule_margin(session: Session, today: date) -> list[Insight]:
-    start = today - timedelta(days=WINDOW_DAYS)
     rows = session.execute(
         select(Product.id, Product.name, func.sum(OrderItem.quantity).label("units"),
                func.sum(OrderItem.quantity * OrderItem.unit_price).label("revenue"))
         .join(OrderItem, OrderItem.product_id == Product.id).join(Order, Order.id == OrderItem.order_id)
-        .where(func.date(Order.created_at) >= start, func.date(Order.created_at) <= today,
-               Order.status != "Cancelado")
+        .where(*_sold_between(*_window(today)))
         .group_by(Product.id, Product.name)).all()
     if not rows:
         return []
@@ -183,7 +190,7 @@ def rule_margin(session: Session, today: date) -> list[Insight]:
 # --------------------------------------------------------------------------- estoque
 
 def rule_stock(session: Session, today: date) -> list[Insight]:
-    actions = [item for item in purchase_recommendations(session) if item["needs_action"]]
+    actions = [item for item in purchase_recommendations(session, today=today) if item["needs_action"]]
     if not actions:
         return []
     empty = [item for item in actions if item["stock"].quantity <= 0]
@@ -237,10 +244,8 @@ def rule_cmv(session: Session, today: date) -> list[Insight]:
 
 
 def rule_discounts(session: Session, today: date) -> list[Insight]:
-    start = today - timedelta(days=WINDOW_DAYS)
     closed = session.execute(select(Comanda.total, Comanda.discount, Comanda.discount_by, Comanda.discount_reason).where(
-        Comanda.status == "Fechada", func.date(Comanda.closed_at) >= start,
-        func.date(Comanda.closed_at) <= today)).all()
+        Comanda.status == "Fechada", *day_range(Comanda.closed_at, *_window(today)))).all()
     given = [row for row in closed if float(row.discount or 0) > 0]
     if not given:
         return []
@@ -266,10 +271,8 @@ def rule_discounts(session: Session, today: date) -> list[Insight]:
 # --------------------------------------------------------------------------- operação
 
 def rule_prep_time(session: Session, today: date) -> list[Insight]:
-    start = today - timedelta(days=WINDOW_DAYS)
     rows = session.execute(select(Order.started_at, Order.ready_at).where(
-        Order.started_at.is_not(None), Order.ready_at.is_not(None),
-        func.date(Order.created_at) >= start)).all()
+        Order.started_at.is_not(None), Order.ready_at.is_not(None), *_sold_between(*_window(today)))).all()
     if not rows:
         return []
     average = sum((ready - started).total_seconds() for started, ready in rows) / len(rows) / 60
@@ -281,13 +284,15 @@ def rule_prep_time(session: Session, today: date) -> list[Insight]:
 
 
 def rule_peak_hour(session: Session, today: date) -> list[Insight]:
-    start = today - timedelta(days=WINDOW_DAYS)
-    hours = Counter(created.hour for (created,) in session.execute(select(Order.created_at).where(
-        func.date(Order.created_at) >= start, func.date(Order.created_at) <= today,
-        Order.status != "Cancelado")).all())
-    if not hours:
+    # Agrega por hora no banco: 24 linhas no máximo, em vez de um registro por pedido.
+    hour_expr = extract("hour", Order.created_at)
+    count_expr = func.count(Order.id)
+    peak = session.execute(
+        select(hour_expr, count_expr).where(*_sold_between(*_window(today)))
+        .group_by(hour_expr).order_by(count_expr.desc(), hour_expr).limit(1)).first()
+    if peak is None:
         return []
-    hour, count = hours.most_common(1)[0]
+    hour, count = int(peak[0]), int(peak[1])
     return [Insight(
         "peak_hour", "Operação", INFO, f"{hour:02d}h",
         f"Maior movimento entre {hour:02d}:00 e {(hour + 1) % 24:02d}:00, com {count} pedido(s) nos últimos {WINDOW_DAYS} dias.",
@@ -303,5 +308,12 @@ RULES: tuple[Callable[[Session, date], list[Insight]], ...] = (
 
 def collect_insights(session: Session, today: date | None = None) -> list[Insight]:
     today = today or local_today()
-    insights = [insight for rule in RULES for insight in rule(session, today)]
+    insights = []
+    for rule in RULES:
+        try:
+            insights.extend(rule(session, today))
+        except Exception:
+            # Uma regra com defeito (ou dado inesperado) não pode esconder os demais alertas.
+            logger.exception("Falha na regra de insight %s", rule.__name__)
+            session.rollback()  # no PostgreSQL, a transação abortada bloquearia as próximas consultas
     return sorted(insights, key=lambda item: (SEVERITY_ORDER[item.severity], CATEGORIES.index(item.category)))

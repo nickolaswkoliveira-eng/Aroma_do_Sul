@@ -9,7 +9,7 @@ from database.connection import Base
 from models.entities import Product, Station, Stock
 from services.domain import create_order, open_cash
 from services.kitchen_ticket import build_kitchen_ticket_html
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 from services.stations import (
     active_stations, add_station, ensure_default_stations, rename_station, set_station_active,
 )
@@ -113,7 +113,7 @@ def _kitchen_app():
     from models.entities import Order, Product, Stock
     from pages import kitchen
     from services.domain import cancel_order, create_order, open_cash
-    from services.seed import seed_demo_data
+    from tests.seed_data import seed_demo_data
 
     @st.cache_resource
     def _engine():

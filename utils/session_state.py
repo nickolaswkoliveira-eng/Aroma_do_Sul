@@ -23,12 +23,7 @@ def initialize_app_state() -> None:
 
 
 def persistent_widget(key: str, default, options=None) -> dict:
-    durable = st.session_state.setdefault(PERSISTENT_WIDGETS, {})
-    if key not in st.session_state:
-        st.session_state[key] = durable.get(key, default)
-    if options is not None and st.session_state[key] not in options:
-        st.session_state[key] = default
-        durable.pop(key, None)
+    _prepare_widget(key, default, options)
     return {"key": key, "on_change": persist_widget, "args": (key,)}
 
 

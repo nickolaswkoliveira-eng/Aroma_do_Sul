@@ -6,14 +6,14 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from components.layout import metric_card, section_heading
+from components.layout import flash, metric_card, section_heading
 from components.charts import apply_chart_theme
 from models.entities import CashSession, Order, Payable, Receivable
 from services.domain import (
-    add_payable, add_receivable, audit, cash_balance, mark_payable_paid,
+    add_payable, add_receivable, cash_balance, mark_payable_paid,
     mark_receivable_received, projected_cash, update_overdue_payables,
 )
-from utils.clock import local_now, local_today
+from utils.clock import day_range, local_today
 from utils.formatting import currency, date_only
 from utils.session_state import (
     persistent_date_input, persistent_number_input, persistent_select_slider,
@@ -40,21 +40,15 @@ def render(session: Session) -> None:
         with cols[3]: metric_card("Vence em 7 dias", currency(sum(row.amount for row in due_next_week)), f"{len(due_next_week)} compromissos próximos")
         if cash:
             st.info(f"Caixa do turno aberto: saldo atual de {currency(cash_balance(session, cash))}.")
+        day = func.date(Order.created_at)
         revenue_rows = session.execute(
-            select(
-                func.date(Order.created_at).label("dia"),
-                func.coalesce(func.sum(Order.total), 0).label("receita"),
-            )
-            .where(
-                Order.status != "Cancelado",
-                func.date(Order.created_at) >= today - timedelta(days=29),
-                func.date(Order.created_at) <= today,
-            )
-            .group_by(func.date(Order.created_at))
-            .order_by(func.date(Order.created_at))
+            select(day.label("dia"), func.coalesce(func.sum(Order.total), 0).label("receita"))
+            # filtro por intervalo usa o índice; func.date só no agrupamento
+            .where(Order.status != "Cancelado", *day_range(Order.created_at, today - timedelta(days=29), today))
+            .group_by(day)
         ).all()
         if revenue_rows:
-            by_day = {str(row.dia): float(row.receita) for row in revenue_rows}
+            by_day = {str(row.dia)[:10]: float(row.receita) for row in revenue_rows}
             labels = [(today - timedelta(days=offset)).isoformat() for offset in range(29, -1, -1)]
             frame = pd.DataFrame({
                 "Dia": labels,
@@ -87,11 +81,15 @@ def render(session: Session) -> None:
                     session, description, category, amount, competence, due,
                     st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
                 )
-                st.success("Conta cadastrada.")
+                flash("Conta cadastrada.")  # st.success sumia no st.rerun() logo abaixo
                 st.rerun()
             except (ValueError, SQLAlchemyError) as error:
                 st.error(str(error))
-        rows = session.scalars(select(Payable).order_by(Payable.due_date.desc())).all()
+        # Contas pagas ficam ocultas por padrão: a lista cresce para sempre e cada linha é um botão.
+        query = select(Payable).order_by(Payable.due_date.desc())
+        if not st.toggle("Mostrar contas pagas", key="finance.payable.show_paid"):
+            query = query.where(Payable.status != "Pago")
+        rows = session.scalars(query).all()
         for row in rows:
             cols = st.columns([3, 2, 1, 1])
             cols[0].write(f"{row.description} · {row.category}")
@@ -121,11 +119,14 @@ def render(session: Session) -> None:
                     session, description, amount, due,
                     st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"),
                 )
-                st.success("Receita cadastrada.")
+                flash("Receita cadastrada.")
                 st.rerun()
             except (ValueError, SQLAlchemyError) as error:
                 st.error(str(error))
-        rows = session.scalars(select(Receivable).order_by(Receivable.due_date)).all()
+        query = select(Receivable).order_by(Receivable.due_date)
+        if not st.toggle("Mostrar receitas recebidas", key="finance.receivable.show_received"):
+            query = query.where(Receivable.status == "Aberto")
+        rows = session.scalars(query).all()
         for row in rows:
             cols = st.columns([3, 2, 1])
             cols[0].write(row.description)

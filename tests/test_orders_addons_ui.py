@@ -16,7 +16,7 @@ def _orders_app():
     from models.entities import Addon, Order, OrderItem, OrderItemAddon, Product, Stock
     from pages import orders
     from services.domain import open_cash
-    from services.seed import seed_demo_data
+    from tests.seed_data import seed_demo_data
 
     @st.cache_resource
     def _engine():

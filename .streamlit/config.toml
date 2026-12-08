@@ -1,0 +1,18 @@
+# Os dois temas nativos (tabelas, menus, calendários). O app escolhe qual usar em utils/theme.py.
+[theme]
+font = "sans serif"
+
+[theme.light]
+primaryColor = "#76583F"
+backgroundColor = "#F7F4EF"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#30251D"
+
+[theme.dark]
+primaryColor = "#C2A06C"
+backgroundColor = "#1E1712"
+secondaryBackgroundColor = "#2A2019"
+textColor = "#F4E9D8"
+
+[server]
+headless = true

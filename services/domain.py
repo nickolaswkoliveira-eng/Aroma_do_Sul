@@ -1,12 +1,13 @@
+from collections import defaultdict
 from collections.abc import Iterator
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import wraps
 from math import ceil
-from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from typing import Concatenate, ParamSpec, TypeVar
 
@@ -19,7 +20,7 @@ from models.entities import (
 from services.demo_environment import track_demo_records
 from services.manager_pin import verify_manager_pin
 from services.tables import DEFAULT_TABLE_COUNT, table_count
-from utils.clock import local_now, local_today
+from utils.clock import day_range, local_now, local_today
 from utils.money import CENT, money, money_float, money_sum
 
 
@@ -39,12 +40,24 @@ def _track_demo_mutations(
         try:
             with tracking:
                 return function(session, *args, **kwargs)
-        except (ValueError, SQLAlchemyError, KeyError, TypeError):
+        except Exception:
+            # Qualquer falha (inclusive AttributeError/InvalidOperation) não pode deixar a sessão suja.
             if session.in_transaction():
                 session.rollback()
             raise
 
     return wrapper
+
+
+def _positive_money(value: float, message: str) -> float:
+    """Arredonda para centavos ANTES de validar: 0.001 vira 0.00 e é recusado. Recusa NaN e infinito."""
+    try:
+        amount = money(value)
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError(message) from None
+    if not amount.is_finite() or amount <= 0:
+        raise ValueError(message)
+    return float(amount)
 
 
 def audit(session: Session, action: str, details: str = "", responsible: str = "SISTEMA_HOMOLOGACAO") -> None:
@@ -64,15 +77,22 @@ def stock_level(quantity: float, minimum: float) -> str:
 
 
 def _stock_requirements(session: Session, product_quantities: dict[int, int]) -> dict[int, float]:
-    required: dict[int, float] = {}
+    """Insumo necessário: ficha técnica quando existe, senão o próprio produto. Uma única consulta."""
+    if not product_quantities:
+        return {}
+    recipe_rows = session.execute(
+        select(RecipeItem.product_id, RecipeItem.ingredient_id, RecipeItem.quantity)
+        .where(RecipeItem.product_id.in_(product_quantities)).order_by(RecipeItem.id)
+    ).all()
+    required: dict[int, float] = defaultdict(float)
+    with_recipe: set[int] = set()
+    for product_id, ingredient_id, quantity in recipe_rows:
+        with_recipe.add(product_id)
+        required[ingredient_id] += quantity * product_quantities[product_id]
     for product_id, quantity in product_quantities.items():
-        recipes = session.scalars(select(RecipeItem).where(RecipeItem.product_id == product_id)).all()
-        if recipes:
-            for recipe in recipes:
-                required[recipe.ingredient_id] = required.get(recipe.ingredient_id, 0) + recipe.quantity * quantity
-        else:
-            required[product_id] = required.get(product_id, 0) + quantity
-    return required
+        if product_id not in with_recipe:
+            required[product_id] += quantity
+    return dict(required)
 
 
 KIND_READY, KIND_PREPARED, KIND_SUPPLY = "Pronto", "Preparado", "Insumo"
@@ -146,15 +166,18 @@ def _merge_counts(first: dict[int, int], second: dict[int, int]) -> dict[int, in
 
 def _consume_order_stock(
     session: Session,
+    locked_stocks: dict[int, Stock],
     required_stock: dict[int, float],
     order_id: int,
     responsible: str,
     reason_prefix: str,
 ) -> None:
+    """Baixa sobre as linhas JÁ travadas: nenhum SELECT extra por ingrediente."""
+    now = local_now()
     for ingredient_id, required in required_stock.items():
-        stock = session.scalar(select(Stock).where(Stock.product_id == ingredient_id))
+        stock = locked_stocks[ingredient_id]
         stock.quantity -= required
-        stock.updated_at = local_now()
+        stock.updated_at = now
         session.add(StockMovement(
             product_id=ingredient_id,
             movement_type="Saída",
@@ -164,12 +187,18 @@ def _consume_order_stock(
         ))
 
 
-def _validate_stock(session: Session, required: dict[int, float]) -> None:
-    for product_id, quantity in required.items():
-        stock = session.scalar(select(Stock).where(Stock.product_id == product_id))
-        product = session.get(Product, product_id)
-        if stock is None or stock.quantity < quantity:
-            raise ValueError(f"Estoque insuficiente: {product.name if product else 'produto/ingrediente'}.")
+def _validate_stock(session: Session, locked_stocks: dict[int, Stock], required: dict[int, float]) -> None:
+    short = [product_id for product_id, quantity in required.items()
+             if product_id not in locked_stocks or locked_stocks[product_id].quantity < quantity]
+    if short:
+        product = session.get(Product, short[0])  # só consulta o nome quando vai falhar
+        raise ValueError(f"Estoque insuficiente: {product.name if product else 'produto/ingrediente'}.")
+
+
+def _lock_and_validate_stock(session: Session, required: dict[int, float]) -> dict[int, Stock]:
+    locked = _lock_stocks(session, set(required))
+    _validate_stock(session, locked, required)
+    return locked
 
 
 def _is_postgres(session: Session) -> bool:
@@ -177,41 +206,36 @@ def _is_postgres(session: Session) -> bool:
     return bool(bind and bind.dialect.name == "postgresql")
 
 
+def _for_update(session: Session, query):
+    """SELECT ... FOR UPDATE no PostgreSQL; no SQLite (testes) a query segue igual."""
+    return query.with_for_update() if _is_postgres(session) else query
+
+
+def _lock_by_id(session: Session, model, row_id: int, not_found: str):
+    locked = session.scalar(_for_update(session, select(model).where(model.id == row_id)))
+    if locked is None:
+        raise ValueError(not_found)
+    return locked
+
+
 def _lock_stocks(session: Session, product_ids: set[int]) -> dict[int, Stock]:
     if not product_ids:
         return {}
-    query = select(Stock).where(Stock.product_id.in_(product_ids))
-    if _is_postgres(session):
-        query = query.with_for_update()
-    locked = session.scalars(query).all()
+    locked = session.scalars(_for_update(session, select(Stock).where(Stock.product_id.in_(product_ids)))).all()
     return {row.product_id: row for row in locked}
 
 
 def _lock_order(session: Session, order_id: int) -> Order:
-    query = select(Order).where(Order.id == order_id)
-    if _is_postgres(session):
-        query = query.with_for_update()
-    locked = session.scalar(query)
-    if locked is None:
-        raise ValueError("Pedido não encontrado.")
-    return locked
+    return _lock_by_id(session, Order, order_id, "Pedido não encontrado.")
 
 
 def _lock_comanda(session: Session, comanda_id: int) -> Comanda:
-    query = select(Comanda).where(Comanda.id == comanda_id)
-    if _is_postgres(session):
-        query = query.with_for_update()
-    locked = session.scalar(query)
-    if locked is None:
-        raise ValueError("Comanda não encontrada.")
-    return locked
+    return _lock_by_id(session, Comanda, comanda_id, "Comanda não encontrada.")
 
 
 def _lock_open_cash(session: Session) -> CashSession | None:
-    query = select(CashSession).where(CashSession.is_open.is_(True)).order_by(CashSession.id)
-    if _is_postgres(session):
-        query = query.with_for_update()
-    return session.scalar(query)
+    return session.scalar(_for_update(
+        session, select(CashSession).where(CashSession.is_open.is_(True)).order_by(CashSession.id)))
 
 
 def normalize_table_number(table_number: int | None, limit: int = TABLE_MAX) -> int | None:
@@ -252,99 +276,51 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
     if not items:
         raise ValueError("Adicione ao menos um item ao pedido.")
     normalized_table = normalize_table_number(table_number, table_count(session))
-    comanda = _lock_comanda(session, comanda_id) if comanda_id is not None else None
-    if comanda_id is not None and (comanda is None or comanda.status != "Aberta"):
-        raise ValueError("A comanda selecionada não está aberta.")
-    if comanda is not None and (customer_name.strip() or phone.strip()):
-        raise ValueError("Pedidos vinculados herdam o cliente da comanda.")
-    if comanda is not None and normalized_table is not None and comanda.table_number != normalized_table:
-        raise ValueError("Pedidos vinculados herdam a mesa da comanda.")
-    if comanda is None:
-        _validate_open_table_conflict(session, normalized_table)
-    cash = _lock_open_cash(session)
-    if cash is None:
+    comanda = _resolve_order_comanda(session, comanda_id, customer_name, phone, normalized_table)
+    if _lock_open_cash(session) is None:
         raise ValueError("Caixa fechado. Abra um turno para registrar novos pedidos.")
-    requested: dict[int, int] = {}
-    needs_prep: dict[int, bool] = {}
-    total_parts: list[float] = []
-    entry_addons: list[list[Addon]] = []
-    prepared_addons: dict[int, int] = {}
-    ready_addons: dict[int, int] = {}
-    wanted_addon_ids = {int(addon_id) for entry in items for addon_id in entry.get("addons", [])}
-    addons_by_id = {addon.id: addon for addon in session.scalars(
-        select(Addon).where(Addon.id.in_(wanted_addon_ids))).all()} if wanted_addon_ids else {}
-    for entry in items:
-        product = session.get(Product, int(entry["product_id"]))
-        quantity = int(entry["quantity"])
-        if product is None or not product.active or quantity < 1:
-            raise ValueError("Produto ou quantidade inválida.")
-        chosen = []
-        for addon_id in dict.fromkeys(int(value) for value in entry.get("addons", [])):
-            addon = addons_by_id.get(addon_id)
-            if addon is None or not addon.active:
-                raise ValueError("Adicional indisponível. Atualize o pedido.")
-            chosen.append(addon)
-        entry_addons.append(chosen)
-        requested[product.id] = requested.get(product.id, 0) + quantity
-        needs_prep[product.id] = product_requires_preparation(session, product)
-        if needs_prep[product.id] and session.scalar(select(RecipeItem.id).where(
-                RecipeItem.product_id == product.id).limit(1)) is None and session.scalar(
-                select(Stock.id).where(Stock.product_id == product.id)) is None:
-            raise ValueError(f"{product.name} ainda não tem ficha técnica. "
-                             "Monte os ingredientes em Estoque > Ficha técnica antes de vender.")
-        extras = money_sum([money(addon.price) for addon in chosen]) if chosen else Decimal("0.00")
-        total_parts.append(money_float((money(product.sale_price) + extras) * quantity))
-        bucket = prepared_addons if needs_prep[product.id] else ready_addons
-        for addon in chosen:
-            bucket[addon.id] = bucket.get(addon.id, 0) + quantity
-    total = money_float(money_sum(total_parts))
+
+    lines = _build_order_lines(session, items)
+    requested: dict[int, int] = defaultdict(int)
+    prepared_addons: dict[int, int] = defaultdict(int)
+    ready_addons: dict[int, int] = defaultdict(int)
+    for line in lines:
+        requested[line.product.id] += line.quantity
+        bucket = prepared_addons if line.requires_preparation else ready_addons
+        for addon in line.addons:
+            bucket[addon.id] += line.quantity
+    total = money_float(money_sum(line.unit_price * line.quantity for line in lines))
     required_stock = _merge_requirements(
         _stock_requirements(session, requested),
         _addon_requirements(session, _merge_counts(prepared_addons, ready_addons)),
     )
-    locked_stocks = _lock_stocks(session, set(required_stock))
-    for product_id, quantity in required_stock.items():
-        stock = locked_stocks.get(product_id)
-        product = session.get(Product, product_id)
-        if stock is None or stock.quantity < quantity:
-            raise ValueError(f"Estoque insuficiente: {product.name if product else 'produto/ingrediente'}.")
-    requires_preparation = any(needs_prep.values())
-    customer = session.get(Customer, comanda.customer_id) if comanda and comanda.customer_id else None
-    if comanda is None and (customer_name.strip() or phone.strip()):
-        customer = Customer(name=customer_name.strip() or "Cliente", phone=phone.strip())
-        session.add(customer)
-        session.flush()
+    locked_stocks = _lock_and_validate_stock(session, required_stock)
+
     order = Order(
-        customer_id=customer.id if customer else None,
+        customer_id=_order_customer_id(session, comanda, customer_name, phone),
         table_number=comanda.table_number if comanda is not None else normalized_table,
         notes=notes.strip(),
         status="Recebido",
+        total=total,
     )
     session.add(order)
     session.flush()
-    for entry, chosen in zip(items, entry_addons):
-        product = session.get(Product, int(entry["product_id"]))
-        quantity = int(entry["quantity"])
-        extras = money_sum([money(addon.price) for addon in chosen]) if chosen else Decimal("0.00")
-        item = OrderItem(order_id=order.id, product_id=product.id, quantity=quantity,
-                         unit_price=money_float(money(product.sale_price) + extras), notes=entry.get("notes", ""),
-                         requires_preparation=needs_prep[product.id])
-        session.add(item)
-        session.flush()
-        for addon in chosen:
-            session.add(OrderItemAddon(order_item_id=item.id, addon_id=addon.id, name=addon.name, price=addon.price))
-    order.total = total
+    for line in lines:
+        item = OrderItem(order_id=order.id, product_id=line.product.id, quantity=line.quantity,
+                         unit_price=money_float(line.unit_price), notes=line.notes,
+                         requires_preparation=line.requires_preparation)
+        session.add(item)  # só precisa de flush (para obter o id) quando há adicionais
+        if line.addons:
+            session.flush()
+            session.add_all(OrderItemAddon(order_item_id=item.id, addon_id=addon.id, name=addon.name,
+                                           price=addon.price) for addon in line.addons)
     if comanda is not None:
         session.add(ComandaOrder(comanda_id=comanda.id, order_id=order.id))
-        comanda.total += total
-    if not requires_preparation:
-        now = local_now()
-        _consume_order_stock(session, required_stock, order.id, responsible, "Baixa imediata do pedido")
-        order.status = "Finalizado"
-        order.started_at = now
-        order.ready_at = now
-        order.delivered_at = now
-        order.finished_at = now
+        comanda.total = money_float(money(comanda.total) + money(total))
+
+    if not any(line.requires_preparation for line in lines):
+        _consume_order_stock(session, locked_stocks, required_stock, order.id, responsible, "Baixa imediata do pedido")
+        _mark_order_finished_now(order)
         if comanda is None:
             comanda = Comanda(customer_id=order.customer_id, table_number=order.table_number, total=order.total)
             session.add(comanda)
@@ -352,68 +328,154 @@ def create_order(session: Session, items: list[dict], customer_name: str = "", p
             session.add(ComandaOrder(comanda_id=comanda.id, order_id=order.id))
     else:
         # Pedido misto: o que é pronto (água, refrigerante) não espera a cozinha e já baixa o estoque agora.
-        ready_quantities = {pid: qty for pid, qty in requested.items() if not needs_prep[pid]}
+        ready_quantities = {line.product.id: requested[line.product.id]
+                            for line in lines if not line.requires_preparation}
         ready_required = _merge_requirements(
             _stock_requirements(session, ready_quantities), _addon_requirements(session, ready_addons))
         if ready_required:
-            _consume_order_stock(session, ready_required, order.id, responsible,
+            _consume_order_stock(session, locked_stocks, ready_required, order.id, responsible,
                                  "Baixa imediata de itens prontos do pedido")
     audit(session, "Pedido criado", f"Pedido #{order.id} | Total R$ {total:.2f}", responsible)
     session.commit()
     return order
 
 
+@dataclass(frozen=True)
+class _OrderLine:
+    product: Product
+    quantity: int
+    addons: tuple[Addon, ...]
+    unit_price: Decimal          # preço do produto + adicionais, já em centavos
+    requires_preparation: bool
+    notes: str
+
+
+def _resolve_order_comanda(session: Session, comanda_id: int | None, customer_name: str, phone: str,
+                           normalized_table: int | None) -> Comanda | None:
+    if comanda_id is None:
+        _validate_open_table_conflict(session, normalized_table)
+        return None
+    comanda = _lock_comanda(session, comanda_id)  # levanta se não existir
+    if comanda.status != "Aberta":
+        raise ValueError("A comanda selecionada não está aberta.")
+    if customer_name.strip() or phone.strip():
+        raise ValueError("Pedidos vinculados herdam o cliente da comanda.")
+    if normalized_table is not None and comanda.table_number != normalized_table:
+        raise ValueError("Pedidos vinculados herdam a mesa da comanda.")
+    return comanda
+
+
+def _build_order_lines(session: Session, items: list[dict]) -> list[_OrderLine]:
+    """Valida os itens com 4 consultas no total, qualquer que seja o tamanho do pedido."""
+    try:
+        parsed = [(int(entry["product_id"]), int(entry["quantity"]),
+                   tuple(dict.fromkeys(int(value) for value in entry.get("addons", []))),
+                   str(entry.get("notes", "") or ""))
+                  for entry in items]
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Produto ou quantidade inválida.") from None
+    product_ids = {product_id for product_id, *_ in parsed}
+    addon_ids = {addon_id for _, _, addons, _ in parsed for addon_id in addons}
+    products = {p.id: p for p in session.scalars(select(Product).where(Product.id.in_(product_ids)))}
+    addons_by_id = {a.id: a for a in session.scalars(select(Addon).where(Addon.id.in_(addon_ids)))} if addon_ids else {}
+    recipe_rows = session.execute(select(RecipeItem.product_id, RecipeItem.ingredient_id)
+                                  .where(RecipeItem.product_id.in_(product_ids))).all()
+    has_any_recipe = {product_id for product_id, _ in recipe_rows}
+    has_real_recipe = {product_id for product_id, ingredient_id in recipe_rows if ingredient_id != product_id}
+    has_stock = set(session.scalars(select(Stock.product_id).where(Stock.product_id.in_(product_ids))))
+
+    lines = []
+    for product_id, quantity, addon_ids_of_entry, entry_notes in parsed:
+        product = products.get(product_id)
+        if product is None or not product.active or quantity < 1:
+            raise ValueError("Produto ou quantidade inválida.")
+        chosen = tuple(addons_by_id.get(addon_id) for addon_id in addon_ids_of_entry)
+        if any(addon is None or not addon.active for addon in chosen):
+            raise ValueError("Adicional indisponível. Atualize o pedido.")
+        # Mesma regra de product_requires_preparation, sem consulta por produto.
+        needs_prep = (bool(product.requires_preparation) if product.requires_preparation is not None
+                      else product.id in has_real_recipe)
+        if needs_prep and product.id not in has_any_recipe and product.id not in has_stock:
+            raise ValueError(f"{product.name} ainda não tem ficha técnica. "
+                             "Monte os ingredientes em Estoque > Ficha técnica antes de vender.")
+        unit_price = money(product.sale_price) + money_sum(addon.price for addon in chosen)
+        lines.append(_OrderLine(product, quantity, chosen, unit_price, needs_prep, entry_notes))
+    return lines
+
+
+def _order_customer_id(session: Session, comanda: Comanda | None, customer_name: str, phone: str) -> int | None:
+    if comanda is not None:
+        return comanda.customer_id
+    if not (customer_name.strip() or phone.strip()):
+        return None
+    customer = Customer(name=customer_name.strip() or "Cliente", phone=phone.strip())
+    session.add(customer)
+    session.flush()
+    return customer.id
+
+
+def _mark_order_finished_now(order: Order) -> None:
+    now = local_now()
+    order.status = "Finalizado"
+    order.started_at = order.ready_at = order.delivered_at = order.finished_at = now
+
+
 @_track_demo_mutations
 def update_order_status(session: Session, order: Order, new_status: str,
                         responsible: str = "SISTEMA_HOMOLOGACAO") -> None:
     locked_order = _lock_order(session, order.id)
-    if new_status not in STATUSES:
-        raise ValueError("Status de pedido inválido.")
-    next_status = {"Recebido": "Em preparo", "Em preparo": "Pronto",
-                   "Pronto": "Entregue", "Entregue": "Finalizado"}.get(locked_order.status)
+    next_status = _NEXT_STATUS.get(locked_order.status)
     if new_status != next_status:
         raise ValueError(f"O próximo status permitido é {next_status or 'nenhum'}.")
+    now = local_now()
     if new_status == "Em preparo" and locked_order.started_at is None:
-        order_items = session.scalars(select(OrderItem).where(
-            OrderItem.order_id == locked_order.id, OrderItem.requires_preparation.is_(True))).all()
-        product_quantities: dict[int, int] = {}
-        for item in order_items:
-            product_quantities[item.product_id] = product_quantities.get(item.product_id, 0) + item.quantity
-        required_stock = _merge_requirements(
-            _stock_requirements(session, product_quantities),
-            _addon_requirements(session, _order_addon_quantities(session, locked_order.id, prepared=True)))
-        _lock_stocks(session, set(required_stock))
-        _validate_stock(session, required_stock)
-        locked_order.started_at = local_now()
-        _consume_order_stock(session, required_stock, locked_order.id, responsible, "Baixa do pedido")
-    if new_status == "Pronto" and locked_order.ready_at is None:
-        locked_order.ready_at = local_now()
-    if new_status == "Entregue" and locked_order.delivered_at is None:
-        locked_order.delivered_at = local_now()
-    if new_status == "Finalizado" and locked_order.finished_at is None:
-        locked_order.finished_at = local_now()
-        comanda_order = session.scalar(
-            select(ComandaOrder).where(ComandaOrder.order_id == locked_order.id)
-        )
-        if comanda_order is None:
-            # Outro pedido da mesma mesa já pode ter aberto a comanda: soma nela em vez de travar a cozinha.
-            comanda = session.scalar(select(Comanda).where(
-                Comanda.status == "Aberta", Comanda.table_number == locked_order.table_number,
-            ).order_by(Comanda.id).limit(1)) if locked_order.table_number is not None else None
-            if comanda is not None:
-                comanda.total += locked_order.total
-            else:
-                comanda = Comanda(
-                    customer_id=locked_order.customer_id,
-                    table_number=locked_order.table_number,
-                    total=locked_order.total,
-                )
-                session.add(comanda)
-                session.flush()
-            session.add(ComandaOrder(comanda_id=comanda.id, order_id=locked_order.id))
+        _consume_prepared_items(session, locked_order, responsible)
+        locked_order.started_at = now
+    elif new_status == "Pronto" and locked_order.ready_at is None:
+        locked_order.ready_at = now
+    elif new_status == "Entregue" and locked_order.delivered_at is None:
+        locked_order.delivered_at = now
+    elif new_status == "Finalizado" and locked_order.finished_at is None:
+        locked_order.finished_at = now
+        _attach_order_to_comanda(session, locked_order)
     locked_order.status = new_status
     audit(session, "Status do pedido alterado", f"Pedido #{locked_order.id}: {new_status}", responsible)
     session.commit()
+
+
+_NEXT_STATUS = {"Recebido": "Em preparo", "Em preparo": "Pronto", "Pronto": "Entregue", "Entregue": "Finalizado"}
+
+
+def _consume_prepared_items(session: Session, order: Order, responsible: str) -> None:
+    rows = session.execute(
+        select(OrderItem.product_id, func.sum(OrderItem.quantity))
+        .where(OrderItem.order_id == order.id, OrderItem.requires_preparation.is_(True))
+        .group_by(OrderItem.product_id)
+    ).all()
+    required_stock = _merge_requirements(
+        _stock_requirements(session, {product_id: int(quantity) for product_id, quantity in rows}),
+        _addon_requirements(session, _order_addon_quantities(session, order.id, prepared=True)))
+    locked = _lock_and_validate_stock(session, required_stock)
+    _consume_order_stock(session, locked, required_stock, order.id, responsible, "Baixa do pedido")
+
+
+def _attach_order_to_comanda(session: Session, order: Order) -> None:
+    """Pedido finalizado sem comanda entra na comanda aberta da mesa (travada) ou abre uma nova."""
+    if session.scalar(select(ComandaOrder.id).where(ComandaOrder.order_id == order.id)) is not None:
+        return
+    comanda = None
+    if order.table_number is not None:
+        # FOR UPDATE: create_order/receive_comanda_payment também travam a comanda; sem isso há lost update no total.
+        comanda = session.scalar(_for_update(session, select(Comanda).where(
+            Comanda.status == "Aberta", Comanda.table_number == order.table_number,
+        ).order_by(Comanda.id).limit(1)))
+    if comanda is not None:
+        comanda.total = money_float(money(comanda.total) + money(order.total))
+    else:
+        comanda = Comanda(customer_id=order.customer_id, table_number=order.table_number, total=order.total)
+        session.add(comanda)
+        session.flush()
+    session.add(ComandaOrder(comanda_id=comanda.id, order_id=order.id))
 
 
 @_track_demo_mutations
@@ -428,45 +490,58 @@ def cancel_order(session: Session, order: Order, reason: str,
     if locked_order.status == "Finalizado":
         raise ValueError("Pedidos finalizados não podem ser cancelados; registre um estorno.")
 
-    items = session.scalars(select(OrderItem).where(OrderItem.order_id == locked_order.id)).all()
-    returned: dict[int, int] = {}
-    for item in items:
-        # Itens prontos baixaram no pedido; os preparados só baixam quando o preparo começa.
-        if not item.requires_preparation or locked_order.started_at is not None:
-            returned[item.product_id] = returned.get(item.product_id, 0) + item.quantity
+    started = locked_order.started_at is not None
+    # Itens prontos baixaram no pedido; os preparados só baixam quando o preparo começa.
+    item_filter = [OrderItem.order_id == locked_order.id]
+    if not started:
+        item_filter.append(OrderItem.requires_preparation.is_(False))
+    returned = {product_id: int(quantity) for product_id, quantity in session.execute(
+        select(OrderItem.product_id, func.sum(OrderItem.quantity)).where(*item_filter).group_by(OrderItem.product_id))}
     returned_addons = _order_addon_quantities(session, locked_order.id, prepared=False)
-    if locked_order.started_at is not None:
+    if started:
         returned_addons = _merge_counts(returned_addons, _order_addon_quantities(session, locked_order.id, prepared=True))
-    if returned or returned_addons:
-        product_quantities = returned
-        required_stock = _merge_requirements(
-            _stock_requirements(session, product_quantities), _addon_requirements(session, returned_addons))
-        _lock_stocks(session, set(required_stock))
-        for product_id, quantity in required_stock.items():
-            stock = session.scalar(select(Stock).where(Stock.product_id == product_id))
-            if stock is None:
-                stock = Stock(product_id=product_id, quantity=0, minimum_quantity=0)
-                session.add(stock)
-                session.flush()
-            stock.quantity += quantity
-            stock.updated_at = local_now()
-            session.add(StockMovement(
-                product_id=product_id,
-                movement_type="Entrada",
-                quantity=quantity,
-                reason=f"Estorno do pedido #{locked_order.id}: {reason}",
-                responsible=responsible,
-            ))
+    required_stock = _merge_requirements(
+        _stock_requirements(session, returned), _addon_requirements(session, returned_addons))
+    _return_stock(session, required_stock, f"Estorno do pedido #{locked_order.id}: {reason}"[:220], responsible)
 
-    comanda_order = session.scalar(select(ComandaOrder).where(ComandaOrder.order_id == locked_order.id))
-    if comanda_order is not None:
-        comanda = _lock_comanda(session, comanda_order.comanda_id)
-        if comanda and comanda.status == "Aberta":
-            comanda.total -= locked_order.total
+    comanda_id = session.scalar(select(ComandaOrder.comanda_id).where(ComandaOrder.order_id == locked_order.id))
+    if comanda_id is not None:
+        # Uma comanda fechada só tem pedidos Finalizado/Cancelado, e Finalizado não cancela: aqui ela está aberta.
+        comanda = _lock_comanda(session, comanda_id)
+        comanda.total = money_float(money(comanda.total) - money(locked_order.total))
+        _clamp_comanda_discount(session, comanda, responsible)
 
     locked_order.status = "Cancelado"
     audit(session, "Pedido cancelado", f"Pedido #{locked_order.id} | {reason}", responsible)
     session.commit()
+
+
+def _return_stock(session: Session, required_stock: dict[int, float], reason: str, responsible: str) -> None:
+    if not required_stock:
+        return
+    locked = _lock_stocks(session, set(required_stock))
+    now = local_now()
+    for product_id, quantity in required_stock.items():
+        stock = locked.get(product_id)
+        if stock is None:
+            stock = Stock(product_id=product_id, quantity=0, minimum_quantity=0)
+            session.add(stock)
+        stock.quantity += quantity
+        stock.updated_at = now
+        session.add(StockMovement(product_id=product_id, movement_type="Entrada", quantity=quantity,
+                                  reason=reason, responsible=responsible))
+
+
+def _clamp_comanda_discount(session: Session, comanda: Comanda, responsible: str) -> None:
+    """Depois de o total cair, o desconto não pode zerar o saldo: a comanda ficaria aberta e sem como fechar."""
+    discount = money(comanda.discount)
+    if discount <= 0:
+        return
+    ceiling = max(money(comanda.total) - _paid_total(session, comanda.id) - CENT, Decimal("0.00"))
+    if discount > ceiling:
+        comanda.discount = float(ceiling)
+        audit(session, "Desconto de comanda reduzido",
+              f"Comanda #{comanda.id} | R$ {discount:.2f} → R$ {ceiling:.2f} (pedido cancelado)", responsible)
 
 
 PAYMENT_METHODS = ("Dinheiro", "Pix", "Crédito", "Débito")
@@ -480,10 +555,22 @@ def _paid_total(session: Session, comanda_id: int) -> Decimal:
 
 def comanda_balance(session: Session, comanda: Comanda) -> dict[str, float]:
     """Subtotal, desconto, valor a pagar, já pago e saldo restante da comanda."""
+    return _balance(comanda, _paid_total(session, comanda.id))
+
+
+def comanda_balances(session: Session, comandas: list[Comanda]) -> dict[int, dict[str, float]]:
+    """`comanda_balance` de várias comandas com UMA consulta (a tela de comandas fazia uma por comanda)."""
+    ids = [comanda.id for comanda in comandas]
+    paid = {comanda_id: money(total) for comanda_id, total in session.execute(
+        select(ComandaPayment.comanda_id, func.sum(ComandaPayment.amount))
+        .where(ComandaPayment.comanda_id.in_(ids)).group_by(ComandaPayment.comanda_id))} if ids else {}
+    return {comanda.id: _balance(comanda, paid.get(comanda.id, Decimal("0.00"))) for comanda in comandas}
+
+
+def _balance(comanda: Comanda, paid: Decimal) -> dict[str, float]:
     subtotal = money(comanda.total)
     discount = min(money(comanda.discount), subtotal)
     due = subtotal - discount
-    paid = _paid_total(session, comanda.id)
     return {
         "subtotal": float(subtotal),
         "discount": float(discount),
@@ -668,15 +755,20 @@ def assign_comanda_table(
     session.commit()
 
 
+STOCK_MOVEMENT_TYPES = ("Entrada", "Saída", "Ajuste", "Perda")
+
+
 @_track_demo_mutations
 def move_stock(session: Session, product_id: int, movement_type: str, quantity: float, reason: str = "",
                responsible: str = "SISTEMA_HOMOLOGACAO") -> None:
-    if quantity <= 0:
+    if movement_type not in STOCK_MOVEMENT_TYPES:
+        raise ValueError("Tipo de movimentação inválido.")
+    # Ajuste grava o saldo contado, que pode ser zero; as demais movimentações exigem quantidade positiva.
+    if quantity < 0 or (quantity == 0 and movement_type != "Ajuste"):
         raise ValueError("A quantidade deve ser maior que zero.")
-    stock_query = select(Stock).where(Stock.product_id == product_id)
-    if _is_postgres(session):
-        stock_query = stock_query.with_for_update()
-    stock = session.scalar(stock_query)
+    if session.get(Product, product_id) is None:
+        raise ValueError("Produto não encontrado.")
+    stock = _lock_stocks(session, {product_id}).get(product_id)
     if stock is None:
         stock = Stock(product_id=product_id, quantity=0, minimum_quantity=0)
         session.add(stock)
@@ -687,10 +779,8 @@ def move_stock(session: Session, product_id: int, movement_type: str, quantity: 
         stock.quantity -= quantity
     elif movement_type == "Entrada":
         stock.quantity += quantity
-    elif movement_type == "Ajuste":
+    else:  # "Ajuste"
         stock.quantity = quantity
-    else:
-        raise ValueError("Tipo de movimentação inválido.")
     stock.updated_at = local_now()
     session.add(StockMovement(product_id=product_id, movement_type=movement_type, quantity=quantity, reason=reason,
                               responsible=responsible))
@@ -783,8 +873,7 @@ def register_own_consumption(
     if product is None:
         raise ValueError("Produto não encontrado.")
     required = _stock_requirements(session, {product_id: int(quantity)})
-    _lock_stocks(session, set(required))
-    _validate_stock(session, required)
+    locked = _lock_and_validate_stock(session, required)
     unit_cost = money(product_unit_costs(session, {product_id}).get(product_id, 0))
     total_cost = unit_cost * int(quantity)
     consumption = OwnConsumption(
@@ -798,7 +887,7 @@ def register_own_consumption(
     )
     session.add(consumption)
     session.flush()
-    _consume_order_stock(session, required, consumption.id, responsible, "Consumo próprio")
+    _consume_order_stock(session, locked, required, consumption.id, responsible, "Consumo próprio")
     audit(
         session,
         "Consumo próprio registrado",
@@ -812,36 +901,45 @@ def register_own_consumption(
 
 def own_consumption_total(session: Session, start: date, end: date) -> float:
     return money_float(session.scalar(
-        select(func.coalesce(func.sum(OwnConsumption.total_cost), 0)).where(
-            func.date(OwnConsumption.created_at) >= start,
-            func.date(OwnConsumption.created_at) <= end,
-        )
+        select(func.coalesce(func.sum(OwnConsumption.total_cost), 0))
+        .where(*day_range(OwnConsumption.created_at, start, end))
     ))
 
 
 @_track_demo_mutations
 def open_cash(session: Session, opening_balance: float, operator: str = "SISTEMA_HOMOLOGACAO") -> CashSession:
-    opening_balance = money_float(opening_balance)
-    if opening_balance < 0:
+    opening = money(opening_balance)
+    if not opening.is_finite() or opening < 0:
         raise ValueError("O saldo inicial não pode ser negativo.")
-    if not operator.strip():
+    opening_balance = float(opening)
+    operator = operator.strip()
+    if not operator:
         raise ValueError("Informe o operador responsável pelo caixa.")
+    # Sem linha aberta não há o que travar: dois open_cash simultâneos passam por aqui.
+    # A garantia real é o índice único parcial (ver relatório: caixa_um_aberto).
     if _lock_open_cash(session):
         raise ValueError("Já existe um caixa aberto.")
-    cash = CashSession(opening_balance=opening_balance, operator=operator)
+    cash = CashSession(opening_balance=opening_balance, operator=operator[:80])
     session.add(cash)
     audit(session, "Abertura de caixa", f"Saldo inicial R$ {opening_balance:.2f}", operator)
     session.commit()
     return cash
 
 
+def _cash_rows(session: Session, cash_id: int) -> list[tuple[str, str, float]]:
+    """Só as 3 colunas usadas, sem materializar objetos ORM."""
+    return [tuple(row) for row in session.execute(
+        select(CashMovement.movement_type, CashMovement.method, CashMovement.amount)
+        .where(CashMovement.cash_session_id == cash_id))]
+
+
+def _net_balance(opening: Decimal, rows: list[tuple[str, str, float]]) -> Decimal:
+    return opening + sum((money(amount) if movement_type == "Entrada" else -money(amount)
+                          for movement_type, _, amount in rows), Decimal("0.00"))
+
+
 def cash_balance(session: Session, cash: CashSession) -> float:
-    movements = session.scalars(select(CashMovement).where(CashMovement.cash_session_id == cash.id)).all()
-    balance = money(cash.opening_balance)
-    for movement in movements:
-        amount = money(movement.amount)
-        balance += amount if movement.movement_type == "Entrada" else -amount
-    return money_float(balance)
+    return money_float(_net_balance(money(cash.opening_balance), _cash_rows(session, cash.id)))
 
 
 CASH_SALE_METHODS = ("Dinheiro", "Pix", "Crédito", "Débito")
@@ -861,10 +959,9 @@ def _drawer_cash(opening: Decimal, rows: list[tuple[str, str, float]]) -> Decima
     return total
 
 
-def cash_summary(session: Session, cash: CashSession) -> dict:
+def cash_summary(session: Session, cash: CashSession, rows: list[tuple[str, str, float]] | None = None) -> dict:
     """Resumo do turno: vendas por forma, sangrias, despesas e o dinheiro que deveria estar na gaveta."""
-    rows = [(row.movement_type, row.method, row.amount) for row in session.scalars(
-        select(CashMovement).where(CashMovement.cash_session_id == cash.id))]
+    rows = _cash_rows(session, cash.id) if rows is None else rows
     sales = {method: Decimal("0.00") for method in CASH_SALE_METHODS}
     counts = {method: 0 for method in CASH_SALE_METHODS}
     supplements = sangrias = expenses = Decimal("0.00")
@@ -896,29 +993,23 @@ def cash_summary(session: Session, cash: CashSession) -> dict:
 def add_cash_movement(session: Session, cash: CashSession, movement_type: str, method: str,
                       amount: float, description: str = "",
                       responsible: str = "SISTEMA_HOMOLOGACAO") -> None:
-    locked_cash_query = select(CashSession).where(CashSession.id == cash.id)
-    if _is_postgres(session):
-        locked_cash_query = locked_cash_query.with_for_update()
-    locked_cash = session.scalar(locked_cash_query)
-    if locked_cash is None:
-        raise ValueError("Caixa não encontrado.")
+    locked_cash = _lock_by_id(session, CashSession, cash.id, "Caixa não encontrado.")
     if not locked_cash.is_open:
         raise ValueError("Não é possível movimentar um caixa fechado.")
     if movement_type not in ("Entrada", "Saída"):
         raise ValueError("Tipo de movimento de caixa inválido.")
     if method not in CASH_METHODS:
         raise ValueError("Forma de movimento de caixa inválida.")
-    if amount <= 0:
-        raise ValueError("O valor deve ser maior que zero.")
+    amount = _positive_money(amount, "O valor deve ser maior que zero.")
     if (method == "Suprimento" and movement_type != "Entrada") or (
             method in ("Sangria", "Despesa") and movement_type != "Saída"):
         raise ValueError("Suprimento é uma entrada; sangria e despesa são saídas.")
-    amount = money_float(amount)
     if movement_type == "Saída" and method in DRAWER_OUT:
-        available = cash_summary(session, locked_cash)["expected_cash"]
-        if amount > available + 0.005:
+        available = _drawer_cash(money(locked_cash.opening_balance), _cash_rows(session, locked_cash.id))
+        if money(amount) > available:
             raise ValueError(f"Só há R$ {available:.2f} em dinheiro na gaveta. "
                              "Registre um suprimento antes ou reduza o valor.")
+    description = (description or "").strip()[:220]
     session.add(CashMovement(cash_session_id=locked_cash.id, movement_type=movement_type,
                              method=method, amount=amount, description=description))
     audit(session, f"Movimento de caixa: {movement_type}", f"{method} R$ {amount:.2f} | {description}", responsible)
@@ -926,25 +1017,21 @@ def add_cash_movement(session: Session, cash: CashSession, movement_type: str, m
 
 
 @_track_demo_mutations
-def close_cash(session: Session, cash: CashSession, counted_cash: float | None = None, notes: str = "") -> float:
-    """Fecha o turno. Com `counted_cash` (dinheiro contado na gaveta) grava a diferença para o esperado (quebra)."""
-    locked_cash_query = select(CashSession).where(CashSession.id == cash.id)
-    if _is_postgres(session):
-        locked_cash_query = locked_cash_query.with_for_update()
-    locked_cash = session.scalar(locked_cash_query)
-    if locked_cash is None:
-        raise ValueError("Caixa não encontrado.")
+def close_cash(session: Session, cash: CashSession, counted_cash: float | None = None, notes: str = "",
+               responsible: str | None = None) -> float:
+    """Fecha o turno. Com `counted_cash` (dinheiro contado na gaveta) grava a diferença para o esperado (quebra).
+
+    Não recusa o fechamento quando há outro caixa aberto: recusar deixaria os dois presos para sempre.
+    """
+    locked_cash = _lock_by_id(session, CashSession, cash.id, "Caixa não encontrado.")
     if not locked_cash.is_open:
         raise ValueError("Este caixa já foi fechado.")
-    if session.scalar(select(CashSession.id).where(
-        CashSession.id != locked_cash.id,
-        CashSession.is_open.is_(True),
-    ).limit(1)) is not None:
-        raise ValueError("Existe outro caixa aberto. Fechamentos simultâneos são inválidos.")
-    if counted_cash is not None and (isinstance(counted_cash, bool) or counted_cash < 0):
+    if counted_cash is not None and (isinstance(counted_cash, bool) or not money(counted_cash).is_finite()
+                                     or counted_cash < 0):
         raise ValueError("O dinheiro contado não pode ser negativo.")
-    balance = cash_balance(session, locked_cash)
-    expected = cash_summary(session, locked_cash)["expected_cash"]
+    rows = _cash_rows(session, locked_cash.id)  # uma leitura alimenta saldo e gaveta
+    balance = money_float(_net_balance(money(locked_cash.opening_balance), rows))
+    expected = cash_summary(session, locked_cash, rows)["expected_cash"]
     locked_cash.closing_balance = balance
     locked_cash.expected_cash = expected
     detail = f"Saldo final R$ {balance:.2f}"
@@ -957,7 +1044,7 @@ def close_cash(session: Session, cash: CashSession, counted_cash: float | None =
                    f"diferença R$ {locked_cash.difference:+.2f}" + (f" | {locked_cash.close_notes}" if locked_cash.close_notes else ""))
     locked_cash.closed_at = local_now()
     locked_cash.is_open = False
-    audit(session, "Fechamento de caixa", detail, locked_cash.operator)
+    audit(session, "Fechamento de caixa", detail, responsible or locked_cash.operator)
     session.commit()
     return balance
 
@@ -968,11 +1055,9 @@ def add_payable(session: Session, description: str, category: str, amount: float
                 responsible: str = "SISTEMA_HOMOLOGACAO") -> Payable:
     if not description.strip():
         raise ValueError("Informe a descrição da conta.")
-    if amount <= 0:
-        raise ValueError("O valor da conta deve ser maior que zero.")
-    amount = money_float(amount)
+    amount = _positive_money(amount, "O valor da conta deve ser maior que zero.")
     row = Payable(
-        description=description.strip(), category=category,
+        description=description.strip()[:180], category=(category or "Diversos")[:80],
         amount=amount, competence=competence, due_date=due_date,
     )
     session.add(row)
@@ -984,12 +1069,7 @@ def add_payable(session: Session, description: str, category: str, amount: float
 @_track_demo_mutations
 def mark_payable_paid(session: Session, payable: Payable,
                       responsible: str = "SISTEMA_HOMOLOGACAO") -> None:
-    payable_query = select(Payable).where(Payable.id == payable.id)
-    if _is_postgres(session):
-        payable_query = payable_query.with_for_update()
-    locked_payable = session.scalar(payable_query)
-    if locked_payable is None:
-        raise ValueError("Conta não encontrada.")
+    locked_payable = _lock_by_id(session, Payable, payable.id, "Conta não encontrada.")
     if locked_payable.status == "Pago":
         raise ValueError("Esta conta já está paga.")
     locked_payable.status = "Pago"
@@ -1003,10 +1083,8 @@ def add_receivable(session: Session, description: str, amount: float, due_date: 
                    responsible: str = "SISTEMA_HOMOLOGACAO") -> Receivable:
     if not description.strip():
         raise ValueError("Informe a origem da receita.")
-    if amount <= 0:
-        raise ValueError("O valor previsto deve ser maior que zero.")
-    amount = money_float(amount)
-    row = Receivable(description=description.strip(), amount=amount, due_date=due_date)
+    amount = _positive_money(amount, "O valor previsto deve ser maior que zero.")
+    row = Receivable(description=description.strip()[:180], amount=amount, due_date=due_date)
     session.add(row)
     audit(session, "Receita prevista cadastrada", f"{row.description} · R$ {amount:.2f}", responsible)
     session.commit()
@@ -1016,12 +1094,7 @@ def add_receivable(session: Session, description: str, amount: float, due_date: 
 @_track_demo_mutations
 def mark_receivable_received(session: Session, receivable: Receivable,
                              responsible: str = "SISTEMA_HOMOLOGACAO") -> None:
-    receivable_query = select(Receivable).where(Receivable.id == receivable.id)
-    if _is_postgres(session):
-        receivable_query = receivable_query.with_for_update()
-    locked_receivable = session.scalar(receivable_query)
-    if locked_receivable is None:
-        raise ValueError("Receita não encontrada.")
+    locked_receivable = _lock_by_id(session, Receivable, receivable.id, "Receita não encontrada.")
     if locked_receivable.status == "Recebido":
         raise ValueError("Esta receita já está recebida.")
     locked_receivable.status = "Recebido"
@@ -1031,59 +1104,37 @@ def mark_receivable_received(session: Session, receivable: Receivable,
 
 
 def update_overdue_payables(session: Session) -> None:
-    today = local_today()
-    entries = session.scalars(select(Payable).where(Payable.status == "Aberto", Payable.due_date < today)).all()
-    for entry in entries:
-        entry.status = "Vencido"
-    if entries:
+    """Um único UPDATE em vez de carregar cada conta; só faz commit quando algo mudou."""
+    result = session.execute(
+        update(Payable).where(Payable.status == "Aberto", Payable.due_date < local_today())
+        .values(status="Vencido").execution_options(synchronize_session="fetch")
+    )
+    if result.rowcount:
         session.commit()
 
 
-def purchase_recommendations(session: Session, coverage_days: int = 14) -> list[dict]:
-    today = local_today()
-    current_start = today - timedelta(days=6)
-    previous_start = today - timedelta(days=13)
-    previous_end = current_start
+def purchase_recommendations(session: Session, coverage_days: int = 14, today: date | None = None) -> list[dict]:
+    today = today or local_today()
+    current_start = today - timedelta(days=6)    # últimos 7 dias, incluindo hoje
+    previous_start = today - timedelta(days=13)  # os 7 dias anteriores
     rows = session.execute(select(Product, Stock).join(Stock, Stock.product_id == Product.id)
                            .where(Product.active.is_(True)).order_by(Product.name)).all()
-    current_usage = dict(session.execute(select(StockMovement.product_id,
-                                                func.sum(StockMovement.quantity))
-                                         .where(StockMovement.movement_type.in_(("Saída", "Perda")),
-                                                func.date(StockMovement.created_at) >= current_start)
-                                         .group_by(StockMovement.product_id)).all())
-    previous_usage = dict(session.execute(select(StockMovement.product_id,
-                                                 func.sum(StockMovement.quantity))
-                                          .where(StockMovement.movement_type.in_(("Saída", "Perda")),
-                                                 func.date(StockMovement.created_at) >= previous_start,
-                                                 func.date(StockMovement.created_at) < previous_end)
-                                          .group_by(StockMovement.product_id)).all())
+    current_usage = _usage_by_product(session, current_start, today)
+    previous_usage = _usage_by_product(session, previous_start, current_start - timedelta(days=1))
     recommendations = []
     for product, stock in rows:
-        recent_quantity = current_usage.get(product.id, 0) or 0
-        previous_quantity = previous_usage.get(product.id, 0) or 0
-        current_average = float(recent_quantity) / 7
-        previous_average = float(previous_quantity) / 7
-        if current_average and previous_average:
-            daily_average = current_average * .7 + previous_average * .3
-            change = (current_average - previous_average) / previous_average
-            trend = "consumo acelerou" if change >= .1 else "consumo reduziu" if change <= -.1 else "consumo estável"
-        else:
-            daily_average = current_average or previous_average
-            trend = "consumo dos últimos 7 dias" if current_average else "histórico recente de 14 dias"
+        current_average = current_usage.get(product.id, 0.0) / 7
+        previous_average = previous_usage.get(product.id, 0.0) / 7
+        daily_average, reason = _daily_usage(current_average, previous_average)
         days_remaining = stock.quantity / daily_average if daily_average else None
         minimum = stock.minimum_quantity
         needs_action = stock.quantity <= 0 or (minimum > 0 and stock.quantity < minimum) or (
             days_remaining is not None and days_remaining <= coverage_days)
         target_quantity = max(minimum * 2, daily_average * coverage_days)
-        suggested_quantity = max(0, ceil(target_quantity - stock.quantity))
+        # round(.., 6) evita que 10.000000001 vire 11 no ceil por ruído de float
+        suggested_quantity = max(0, ceil(round(target_quantity - stock.quantity, 6)))
         if needs_action and suggested_quantity == 0:
             suggested_quantity = 1
-        if not daily_average:
-            reason = "Sem saídas recentes; recomendação baseada em duas vezes o estoque mínimo."
-        elif previous_average:
-            reason = f"Média ponderada dos últimos 14 dias; {trend} na semana atual."
-        else:
-            reason = "Consumo observado nos últimos 7 dias."
         recommendations.append({
             "product": product,
             "stock": stock,
@@ -1101,16 +1152,40 @@ def purchase_recommendations(session: Session, coverage_days: int = 14) -> list[
     return recommendations
 
 
+def _usage_by_product(session: Session, start: date, end: date) -> dict[int, float]:
+    return {product_id: float(quantity or 0) for product_id, quantity in session.execute(
+        select(StockMovement.product_id, func.sum(StockMovement.quantity))
+        .where(StockMovement.movement_type.in_(("Saída", "Perda")), *day_range(StockMovement.created_at, start, end))
+        .group_by(StockMovement.product_id))}
+
+
+def _daily_usage(current_average: float, previous_average: float) -> tuple[float, str]:
+    """Média diária usada na recomendação e a frase que a explica (cada caso com a sua frase)."""
+    if current_average and previous_average:
+        change = (current_average - previous_average) / previous_average
+        trend = "consumo acelerou" if change >= .1 else "consumo reduziu" if change <= -.1 else "consumo estável"
+        return (current_average * .7 + previous_average * .3,
+                f"Média ponderada dos últimos 14 dias; {trend} na semana atual.")
+    if current_average:
+        return current_average, "Consumo observado nos últimos 7 dias."
+    if previous_average:
+        return previous_average, "Sem saídas nesta semana; média da semana anterior."
+    return 0.0, "Sem saídas recentes; recomendação baseada em duas vezes o estoque mínimo."
+
+
 def cmv_for_period(session: Session, start: date, end: date) -> dict[str, float]:
-    items = session.scalars(select(OrderItem).join(Order, Order.id == OrderItem.order_id).where(
-        func.date(Order.created_at) >= start, func.date(Order.created_at) <= end,
-        Order.status != "Cancelado")).all()
-    if not items:
+    # Agrega no banco: uma linha por produto em vez de um objeto por item vendido.
+    sold = session.execute(
+        select(OrderItem.product_id, func.sum(OrderItem.quantity), func.sum(OrderItem.quantity * OrderItem.unit_price))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(*day_range(Order.created_at, start, end), Order.status != "Cancelado")
+        .group_by(OrderItem.product_id)
+    ).all()
+    if not sold:
         return {"revenue": 0.0, "cost": 0.0, "ratio": 0.0}
-    product_ids = {item.product_id for item in items}
-    unit_costs = product_unit_costs(session, product_ids)
-    revenue = sum(item.quantity * item.unit_price for item in items)
-    cost = sum(item.quantity * unit_costs.get(item.product_id, 0) for item in items)
+    unit_costs = product_unit_costs(session, {product_id for product_id, _, _ in sold})
+    revenue = sum(float(amount or 0) for _, _, amount in sold)
+    cost = sum(float(quantity) * unit_costs.get(product_id, 0) for product_id, quantity, _ in sold)
     return {"revenue": revenue, "cost": cost, "ratio": cost / revenue if revenue else 0.0}
 
 
@@ -1135,20 +1210,27 @@ def product_unit_costs(session: Session, product_ids: set[int]) -> dict[int, flo
 
 
 def projected_cash(session: Session, days: int) -> Iterator[dict[str, date | float]]:
+    """Saldo dia a dia. Contas vencidas ou de hoje ainda em aberto entram no primeiro dia projetado:
+    elas continuam devidas (antes eram filtradas e depois descartadas pelo laço, que começa amanhã)."""
     today = local_today()
+    first_day, horizon = today + timedelta(days=1), today + timedelta(days=days)
     latest_cash = session.scalar(select(CashSession).order_by(CashSession.opened_at.desc()).limit(1))
-    start_balance = cash_balance(session, latest_cash) if latest_cash and latest_cash.is_open else (latest_cash.closing_balance or 0 if latest_cash else 0)
-    balance = float(start_balance)
-    payable_rows = session.scalars(select(Payable).where(Payable.status.in_(("Aberto", "Vencido")),
-                                                          Payable.due_date <= today + timedelta(days=days))).all()
-    due_by_date: dict[date, float] = {}
-    for payable in payable_rows:
-        due_by_date[payable.due_date] = due_by_date.get(payable.due_date, 0) - payable.amount
-    receivables = session.scalars(select(Receivable).where(Receivable.status == "Aberto",
-                                                           Receivable.due_date <= today + timedelta(days=days))).all()
-    for receivable in receivables:
-        due_by_date[receivable.due_date] = due_by_date.get(receivable.due_date, 0) + receivable.amount
+    if latest_cash is None:
+        balance = Decimal("0.00")
+    elif latest_cash.is_open:
+        balance = money(cash_balance(session, latest_cash))
+    else:
+        balance = money(latest_cash.closing_balance)
+    deltas: dict[date, Decimal] = defaultdict(Decimal)
+    for due_date, amount in session.execute(select(Payable.due_date, Payable.amount).where(
+            Payable.status.in_(("Aberto", "Vencido")), Payable.due_date <= horizon)):
+        deltas[max(due_date, first_day)] -= money(amount)
+    for due_date, amount in session.execute(select(Receivable.due_date, Receivable.amount).where(
+            Receivable.status == "Aberto", Receivable.due_date <= horizon)):
+        deltas[max(due_date, first_day)] += money(amount)
+    projection = []
     for offset in range(1, days + 1):
         current = today + timedelta(days=offset)
-        balance += due_by_date.get(current, 0)
-        yield {"Data": current, "Saldo projetado": balance}
+        balance += deltas.get(current, Decimal("0.00"))
+        projection.append({"Data": current, "Saldo projetado": money_float(balance)})
+    return iter(projection)

@@ -1,6 +1,6 @@
-from datetime import datetime
 from pathlib import Path
 import sqlite3
+import time
 from contextlib import closing
 
 from sqlalchemy import func, inspect, select, text
@@ -47,11 +47,9 @@ def database_health(engine: Engine, backup_directory: Path) -> dict:
         backup = latest_automatic_backup(backup_directory)
         if backup:
             result["latest_backup"] = backup
-            modified = datetime.fromtimestamp(backup.stat().st_mtime)
-            result["backup_age_minutes"] = round(
-                max(0, (local_now().replace(tzinfo=None) - modified).total_seconds() / 60),
-                1,
-            )
+            # Os dois lados em segundos desde a época: comparar fromtimestamp (fuso do servidor) com
+            # local_now (APP_TIMEZONE) errava a idade em horas quando os fusos diferem.
+            result["backup_age_minutes"] = round(max(0, (time.time() - backup.stat().st_mtime) / 60), 1)
     except Exception as error:
         result["error"] = str(error)
     return result

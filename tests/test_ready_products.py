@@ -9,7 +9,7 @@ from services.domain import (
     KIND_PREPARED, KIND_READY, KIND_SUPPLY, cancel_order, classify_products, create_order, open_cash,
     product_requires_preparation, update_order_status,
 )
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 
 
 class ReadyProductTests(unittest.TestCase):

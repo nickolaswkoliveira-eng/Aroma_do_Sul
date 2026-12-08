@@ -4,12 +4,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.entities import Customer, Order, OrderItem, OrderItemAddon, Product
-from services.stations import FALLBACK_NAME, resolve_station_name, station_names
+from services.stations import resolve_station_name, station_names
 from utils.formatting import date_time
 
 
-def _station_groups(session: Session, order: Order) -> tuple[dict[str, list[tuple]], list[tuple]]:
-    """Itens a preparar agrupados por estação (na ordem de cadastro) e itens prontos (sem preparo)."""
+def _station_groups(session: Session, order: Order) -> tuple[dict[str, list[tuple]], list[tuple], str]:
+    """Itens a preparar agrupados por estação (na ordem de cadastro), itens prontos e o nome da estação padrão."""
     rows = session.execute(
         select(OrderItem.quantity, OrderItem.notes, Product.name, OrderItem.requires_preparation, Product.station_id,
                OrderItem.id)
@@ -34,11 +34,11 @@ def _station_groups(session: Session, order: Order) -> tuple[dict[str, list[tupl
             ready.append(entry)
     ordered = {station: groups[station] for station in order_of_stations if station in groups}
     ordered.update({station: items for station, items in groups.items() if station not in ordered})
-    return ordered, ready
+    return ordered, ready, default
 
 
-def _ticket_section(session: Session, order: Order, title: str, items: list[tuple], ready: list[tuple]) -> str:
-    customer = session.get(Customer, order.customer_id) if order.customer_id else None
+def _ticket_section(order: Order, customer: Customer | None, title: str, items: list[tuple],
+                    ready: list[tuple]) -> str:
     table = f"MESA {order.table_number:02d}" if order.table_number is not None else "BALCÃO / VIAGEM"
     lines = "".join(
         f'<div class="item"><b>{quantity}x</b> {escape(name)}'
@@ -71,11 +71,12 @@ def build_kitchen_ticket_html(session: Session, order: Order, auto_print: bool =
     Sai uma via por estação de preparo, cada uma só com os itens dela; itens prontos (água,
     refrigerante) não são preparados e aparecem apenas como aviso na primeira via.
     """
-    groups, ready = _station_groups(session, order)
-    if not groups:  # pedido só com itens prontos: uma via informativa
-        groups = {FALLBACK_NAME: []}
+    groups, ready, default_station = _station_groups(session, order)
+    if not groups:  # pedido só com itens prontos: uma via informativa, com o nome atual da estação padrão
+        groups = {default_station: []}
+    customer = session.get(Customer, order.customer_id) if order.customer_id else None
     sections = "".join(
-        _ticket_section(session, order, title, items, ready if index == 0 else [])
+        _ticket_section(order, customer, title, items, ready if index == 0 else [])
         for index, (title, items) in enumerate(groups.items())
     )
     script = "<script>window.onload=function(){window.focus();window.print();};</script>" if auto_print else ""

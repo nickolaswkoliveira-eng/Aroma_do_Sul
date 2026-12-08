@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from html import escape
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -12,7 +12,7 @@ from database.connection import get_session
 from models.entities import Customer, Order, OrderItem, OrderItemAddon, Product
 from services.domain import update_order_status
 from services.stations import resolve_station_name, station_names
-from utils.clock import local_now, local_today
+from utils.clock import day_range, local_now, local_today
 from utils.session_state import persistent_segmented_control, persistent_toggle
 from utils.theme import app_is_dark
 
@@ -192,7 +192,7 @@ def _stats_markup(session, now, today) -> tuple[str, float]:
     average = sum(production) / len(production) if production else 15
     totals = [(finished - created).total_seconds() / 60 for created, finished in session.execute(
         select(Order.created_at, Order.finished_at).where(
-            Order.status == "Finalizado", func.date(Order.finished_at) == today)).all()]
+            Order.status == "Finalizado", *day_range(Order.finished_at, today, today))).all()]
     stats = [
         ("Produção média", _minutes_label(average if production else None)),
         ("Até entrega", _minutes_label(sum(delivery) / len(delivery) if delivery else None)),
@@ -275,7 +275,7 @@ def _render_queue_content(session, responsible: str, station: str = ALL_STATIONS
 
 
 @st.fragment(run_every="8s")
-def _render_queue(tv_mode: bool, responsible: str, station: str = ALL_STATIONS) -> None:
+def _render_queue(responsible: str, station: str = ALL_STATIONS) -> None:
     session = get_session()
     try:
         _render_queue_content(session, responsible, station, show_auto_refresh_caption=True)
@@ -340,12 +340,9 @@ def render(session) -> None:
                                                default=ALL_STATIONS, label_visibility="collapsed")
     responsible = st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO")
     if live_refresh:
-        _render_queue(tv_mode, responsible, station)
+        _render_queue(responsible, station)
     else:
-        live_session = get_session()
-        try:
-            _render_queue_content(live_session, responsible, station)
-            if st.button("Atualizar agora", key="kitchen.refresh_now", type="primary"):
-                st.rerun()
-        finally:
-            live_session.close()
+        # Sem fragmento, a sessão da página já serve: não precisa abrir outra conexão.
+        _render_queue_content(session, responsible, station)
+        if st.button("Atualizar agora", key="kitchen.refresh_now", type="primary"):
+            st.rerun()

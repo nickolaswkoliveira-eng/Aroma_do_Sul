@@ -10,7 +10,7 @@ from services.domain import (
     equal_share, open_cash, receive_comanda_payment, remove_comanda_discount, update_order_status,
 )
 from services.manager_pin import has_manager_pin, set_manager_pin
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 
 
 class ComandaPaymentTests(unittest.TestCase):

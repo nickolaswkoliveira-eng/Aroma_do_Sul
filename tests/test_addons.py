@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from database.connection import Base
 from models.entities import Addon, OrderItem, OrderItemAddon, Product, RecipeItem, Stock
 from services.domain import cancel_order, create_order, open_cash, update_order_status
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 
 
 class AddonTests(unittest.TestCase):

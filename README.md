@@ -34,7 +34,7 @@ DATABASE_URL = "postgresql://postgres:SENHA@db.<projeto>.supabase.co:5432/postgr
 MODO_HOMOLOGACAO = "false"
 ```
 
-O prefixo `postgresql://` é convertido automaticamente para o driver `psycopg` (v3). Se a senha tiver `@`, `#`, `/` ou `%`, codifique-a em URL (`@` → `%40`). A conexão direta do Supabase usa IPv6; se a hospedagem não suportar IPv6, use a string do **Session pooler**. Não use o Transaction pooler com este app. Nunca coloque a chave `service_role` no Streamlit nem no Git.
+O prefixo `postgresql://` é convertido automaticamente para o driver `psycopg` (v3). Se a senha tiver `@`, `#`, `/` ou `%`, codifique-a em URL (`@` → `%40`). A conexão direta do Supabase usa IPv6; se a hospedagem não suportar IPv6, use a string do **Session pooler** (porta `5432`). Não use o Transaction pooler (porta `6543`) com este app. Se aparecer `FATAL: (ENOTFOUND) tenant/user`, confira se host, região e usuário correspondem ao Session pooler do projeto ativo no Supabase. Nunca coloque a chave `service_role` no Streamlit nem no Git.
 
 ### Schema e migrações
 
@@ -95,7 +95,7 @@ Com o modo ativo, **Configurações → Homologação** oferece geração, limpe
 
 Datas e horários de negócio usam `APP_TIMEZONE`, com padrão `America/Sao_Paulo`. Os valores são gravados como horários locais sem informação de fuso na coluna SQLite; dados antigos são preservados e interpretados conforme o fuso configurado, sem conversão retroativa.
 
-Os módulos de Usuários, Financeiro, DRE e Inteligência são controlados por flags (`MODULO_USUARIOS`, `MODULO_FINANCEIRO`, `MODULO_DRE`, `MODULO_INTELIGENCIA`). NFe e WhatsApp estão desabilitados nesta versão.
+Os módulos de Usuários, Financeiro, DRE e Inteligência são controlados por flags (`MODULO_USUARIOS`, `MODULO_FINANCEIRO`, `MODULO_DRE`, `MODULO_INTELIGENCIA`). NFe e WhatsApp estão desabilitados nesta versão. `MODULO_CARDAPIO_QR` (padrão `false`) reserva a base do cardápio por QR para o cliente (`services/public_menu.py`); ainda não há tela pública, e as pendências estão descritas no próprio arquivo. Para rodar os testes: `pip install -r requirements-dev.txt` e `python -m pytest` (o workflow `.github/workflows/tests.yml` faz o mesmo a cada push).
 
 ## Navegação
 

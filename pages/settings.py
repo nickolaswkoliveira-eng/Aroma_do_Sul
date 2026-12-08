@@ -15,7 +15,7 @@ from database.connection import demo_engine, engine
 from models.entities import Audit, Category, DemoRecord, Order, Product, Station, User
 from services.auth import verify_password
 from services.manager_pin import has_manager_pin, set_manager_pin
-from services.stations import add_station, products_in_station, rename_station, set_station_active
+from services.stations import add_station, product_counts_by_station, rename_station, set_station_active
 from services.tables import MAX_TABLE_COUNT, set_table_count, table_count
 from services.data_reset import (
     RESET_CONFIRMATION_PHRASE, build_backup_download, clear_all_data, count_resettable_records,
@@ -189,11 +189,12 @@ def _render_stations(session) -> None:
             "Os nomes são livres: renomeie como preferir. Produto sem estação usa a primeira da lista."
         )
         stations = session.scalars(select(Station).order_by(Station.position, Station.id)).all()
+        product_counts = product_counts_by_station(session)
         for station in stations:
             name_column, count_column, state_column = st.columns([3, 2, 2], vertical_alignment="center")
             new_name = name_column.text_input("Nome", value=station.name, key=f"settings.station.name.{station.id}",
                                               label_visibility="collapsed")
-            count_column.caption(f"{products_in_station(session, station)} produto(s)")
+            count_column.caption(f"{product_counts.get(station.id, 0)} produto(s)")
             if new_name.strip() != station.name:
                 if state_column.button("Salvar nome", key=f"settings.station.save.{station.id}"):
                     try:
@@ -261,7 +262,7 @@ def _render_manager_pin(session) -> None:
                 st.error(str(error))
                 return
             st.session_state["settings.pin_nonce"] = nonce + 1
-            st.toast("PIN do gerente salvo.")
+            flash("PIN do gerente salvo.", "🔐")  # st.toast se perdia no st.rerun()
             st.rerun()
 
 
@@ -271,9 +272,10 @@ def _render_data_reset(session) -> None:
     st.subheader("Zona de perigo")
     with st.expander("Limpar todos os dados"):
         st.error(
-            "Remove pedidos, comandas, caixa, financeiro, estoque, produtos, categorias, "
-            "fichas técnicas, clientes e o histórico de auditoria. Usuários, perfis e "
-            "permissões são mantidos. Esta ação não pode ser desfeita."
+            "Remove pedidos, comandas, caixa, financeiro, estoque, compras, produtos, adicionais, "
+            "categorias, fichas técnicas, clientes e o histórico de auditoria. Usuários, perfis, "
+            "permissões, estações, PIN do gerente e quantidade de mesas são mantidos. "
+            "Esta ação não pode ser desfeita."
         )
         counts = count_resettable_records(session)
         st.caption(f"Registros que serão apagados: {sum(counts.values())}")

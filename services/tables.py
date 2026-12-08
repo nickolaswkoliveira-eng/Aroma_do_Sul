@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from models.entities import AppSetting, Audit, Comanda, ComandaOrder, Order
@@ -52,14 +52,14 @@ def set_table_count(session: Session, count: int, responsible: str = "SISTEMA_HO
     count = int(count)
     if count < 1 or count > MAX_TABLE_COUNT:
         raise ValueError(f"A quantidade de mesas deve ficar entre 1 e {MAX_TABLE_COUNT}.")
-    highest_open = max(
-        (number for number in session.scalars(
-            select(Comanda.table_number).where(Comanda.status == "Aberta", Comanda.table_number.is_not(None))
-        )),
-        default=0,
-    )
+    # Conta também os pedidos ainda sem comanda (ela só nasce quando a cozinha finaliza o pedido):
+    # antes, uma mesa com pedido em preparo podia ser "removida" e o pedido sumia do mapa.
+    highest_comanda = session.scalar(select(func.max(Comanda.table_number)).where(Comanda.status == "Aberta")) or 0
+    highest_order = session.scalar(select(func.max(Order.table_number)).where(
+        Order.status.not_in(("Finalizado", "Cancelado")))) or 0
+    highest_open = max(highest_comanda, highest_order)
     if count < highest_open:
-        raise ValueError(f"A mesa {highest_open:02d} tem comanda aberta; feche-a antes de reduzir para {count} mesas.")
+        raise ValueError(f"A mesa {highest_open:02d} está em atendimento; feche-a antes de reduzir para {count} mesas.")
     setting = session.get(AppSetting, TABLE_COUNT_SETTING)
     if setting is None:
         session.add(AppSetting(key=TABLE_COUNT_SETTING, value=str(count)))
@@ -94,7 +94,7 @@ def table_map(session: Session, now: datetime | None = None) -> list[TableState]
     for number, status, total, created_at in session.execute(
         select(Order.table_number, Order.status, Order.total, Order.created_at)
         .where(Order.table_number.is_not(None), Order.status.not_in(("Finalizado", "Cancelado")),
-               Order.id.not_in(select(ComandaOrder.order_id)))
+               ~exists().where(ComandaOrder.order_id == Order.id))  # NOT EXISTS usa o índice único de order_id
         .order_by(Order.created_at)
     ):
         unlinked.setdefault(number, []).append((status, float(total), created_at))

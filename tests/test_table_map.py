@@ -9,7 +9,7 @@ from models.entities import Comanda, ComandaOrder, Product
 from services.domain import (
     cancel_order, close_comanda, create_order, open_cash, receive_comanda_payment, update_order_status,
 )
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 from services.tables import (
     CAN_CLOSE, EATING, FREE, PREPARING, SERVE, set_table_count, table_count, table_map, tables_needing_attention,
 )

@@ -13,8 +13,9 @@ from models.entities import Role, User
 from pages import commands, dashboard
 from pages.registry import enabled_modules, navigation_layout, visible_modules
 from services.stations import ensure_default_stations
+from services.tables import table_count
 from services.auth import (
-    authenticate, can_access, create_user, issue_user_session,
+    authenticate, create_user, issue_user_session, permission_checker,
     restore_user_from_session_token,
     revoke_user_session, seed_access_control,
 )
@@ -214,9 +215,11 @@ def main() -> None:
         st.session_state.reports_hide_dre = not MODULO_DRE
         st.session_state.reports_hide_intelligence = not MODULO_INTELIGENCIA
         quick_access_mode = st.query_params.get("acesso") == "atendimento"
+        # Uma consulta por rerun para todas as permissões (antes: 3 consultas por item do menu).
+        allowed = (lambda _permission: True) if MODO_HOMOLOGACAO else permission_checker(session, current_user)
         visible = visible_modules(
             modules,
-            lambda permission: can_access(session, current_user, permission),
+            allowed,
             unrestricted=MODO_HOMOLOGACAO,
             quick_access=quick_access_mode,
         )
@@ -259,18 +262,12 @@ def main() -> None:
         if selected == "Comandas":
             commands.render(
                 session,
-                can_add=MODO_HOMOLOGACAO or (
-                    current_user is not None
-                    and can_access(session, current_user, "orders:create")
-                ),
-                can_close=MODO_HOMOLOGACAO or (
-                    current_user is not None
-                    and can_access(session, current_user, "cash")
-                ),
+                can_add=allowed("orders:create"),
+                can_close=allowed("cash"),
             )
         elif selected == "Pedidos":
             if not quick_access_mode:
-                render_qr()
+                render_qr(table_count(session))
             render_function(session)
         else:
             render_function(session)

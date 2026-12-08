@@ -1,4 +1,6 @@
-from sqlalchemy import func, select
+from datetime import timedelta
+
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 import streamlit as st
 import streamlit.components.v1 as components
@@ -9,7 +11,7 @@ from models.entities import Addon, CashSession, Category, Comanda, Customer, Ord
 from services.domain import create_order
 from services.tables import table_count
 from services.kitchen_ticket import build_kitchen_ticket_html
-from utils.clock import local_today
+from utils.clock import day_range, local_today
 from utils.formatting import currency, date_time
 from utils.session_state import (
     persist_value, persistent_selectbox, persistent_text_input,
@@ -116,6 +118,13 @@ def _render_cart_line(key: str, product: Product, item: dict, quick_mode: bool,
                                       key=f"orders.cart_note.{key}", placeholder="Ex.: sem açúcar")
 
 
+PRINT_SCRIPT = "<script>window.onload=function(){window.focus();window.print();};</script>"
+
+
+def _with_auto_print(ticket_html: str) -> str:
+    return ticket_html.replace("</body>", f"{PRINT_SCRIPT}</body>", 1)
+
+
 def _query_table_number(raw_value: str | None, limit: int) -> int | None:
     if not raw_value:
         return None
@@ -127,11 +136,35 @@ def _query_table_number(raw_value: str | None, limit: int) -> int | None:
     return value
 
 
+def _order_counters(session: Session) -> tuple[int, int, int]:
+    """Ativos, aguardando e concluídos hoje numa única consulta (o painel roda a cada 8 s por aparelho)."""
+    today = local_today()
+    finished_today = and_(Order.status == "Finalizado", *day_range(Order.finished_at, today, today))
+    active, waiting, completed = session.execute(select(
+        func.sum(case((Order.status.in_(("Recebido", "Em preparo")), 1), else_=0)),
+        func.sum(case((Order.status == "Recebido", 1), else_=0)),
+        func.sum(case((finished_today, 1), else_=0)),
+    ).where(or_(Order.status.in_(("Recebido", "Em preparo")), finished_today))).one()
+    return int(active or 0), int(waiting or 0), int(completed or 0)
+
+
+def _sales_ranking(session: Session, today) -> tuple[set[int], dict[int, object]]:
+    """Mais vendidos (top 8) e última venda por produto nos últimos 30 dias, numa consulta.
+
+    Antes eram duas consultas sobre TODO o histórico de itens, refeitas a cada clique no catálogo.
+    """
+    rows = session.execute(
+        select(OrderItem.product_id, func.sum(OrderItem.quantity), func.max(Order.created_at))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(Order.status != "Cancelado", *day_range(Order.created_at, today - timedelta(days=29), today))
+        .group_by(OrderItem.product_id)
+    ).all()
+    ranked = sorted(rows, key=lambda row: row[1] or 0, reverse=True)
+    return {row[0] for row in ranked[:8]}, {row[0]: row[2] for row in rows}
+
+
 def _render_live_orders_panel_content(session: Session) -> None:
-    active_orders = session.scalar(select(func.count(Order.id)).where(Order.status.in_(("Recebido", "Em preparo")))) or 0
-    waiting_orders = session.scalar(select(func.count(Order.id)).where(Order.status == "Recebido")) or 0
-    completed_today = session.scalar(select(func.count(Order.id)).where(
-        Order.status == "Finalizado", func.date(Order.finished_at) == local_today())) or 0
+    active_orders, waiting_orders, completed_today = _order_counters(session)
     status_cols = st.columns(3)
     with status_cols[0]:
         metric_card("Pedidos ativos", str(active_orders), "Em atendimento")
@@ -207,8 +240,7 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
             st.toggle("Imprimir automaticamente ao finalizar", value=True, key="orders.auto_print")
             last_ticket = st.session_state.get("orders.last_ticket")
             if last_ticket and st.button("Reimprimir último pedido", key="orders.reprint"):
-                st.session_state["orders.print_now"] = last_ticket.replace(
-                    "</body>", "<script>window.onload=function(){window.focus();window.print();};</script></body>")
+                st.session_state["orders.print_now"] = _with_auto_print(last_ticket)
                 st.rerun(scope="fragment")
             st.caption("Na janela de impressão, escolha a I7 Plus e papel 80 mm. Dica: ative a impressão direta (kiosk) no navegador para não abrir a janela.")
     products = session.scalars(select(Product).where(Product.active.is_(True), Product.sale_price > 0).order_by(Product.name)).all()
@@ -252,14 +284,7 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
     stock_by_product = {stock.product_id: stock for stock in session.scalars(select(Stock).where(
         Stock.product_id.in_(products_by_id) if products_by_id else Stock.id == -1)).all()}
     favorites = st.session_state.setdefault("orders.favorites", set())
-    best_sellers = session.execute(select(OrderItem.product_id, func.sum(OrderItem.quantity).label("units"))
-                                   .join(Order, Order.id == OrderItem.order_id).group_by(OrderItem.product_id)
-                                   .order_by(func.sum(OrderItem.quantity).desc())).all()
-    popular_ids = {row.product_id for row in best_sellers[:8]}
-    last_sold_rows = session.execute(select(OrderItem.product_id, func.max(Order.created_at).label("last_sold"))
-                                     .join(Order, Order.id == OrderItem.order_id)
-                                     .group_by(OrderItem.product_id)).all()
-    last_sold = {row.product_id: row.last_sold for row in last_sold_rows}
+    popular_ids, last_sold = _sales_ranking(session, local_today())
     category_names = ["Todas"] + [category.name for category in categories]
     if quick_mode:
         category_column, search_column = st.columns([1, 2])
@@ -307,7 +332,8 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
         product.name.casefold(),
     ))
     page_size = 12 if quick_mode else 9
-    page_count = max(1, (len(visible) + page_size - 1) // page_size)
+    total_visible = len(visible)
+    page_count = max(1, (total_visible + page_size - 1) // page_size)
     catalog_page = min(int(st.session_state.get("orders.catalog_page", 1)), page_count)
     st.session_state["orders.catalog_page"] = catalog_page
     page_start = (catalog_page - 1) * page_size
@@ -315,7 +341,7 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
     catalog, summary = st.columns([2.15, 1], gap="large")
     with catalog:
         if not quick_mode:
-            st.caption(f"{len(visible)} produtos disponíveis")
+            st.caption(f"{total_visible} produtos disponíveis")  # antes mostrava só os da página (máx. 9)
         if not visible:
             st.info("Nenhum produto corresponde aos filtros atuais.")
         with st.container(key="orders_product_grid"):
@@ -359,14 +385,12 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
             if previous.button("←", help="Produtos anteriores", disabled=catalog_page <= 1, key="orders.catalog.previous"):
                 st.session_state["orders.catalog_page"] = catalog_page - 1
                 st.rerun(scope="fragment")
-            page_label.caption(f"Produtos {page_start + 1}–{min(page_start + page_size, len(visible) + page_start)} · página {catalog_page}/{page_count}")
+            page_label.caption(f"Produtos {page_start + 1}–{page_start + len(visible)} de {total_visible} · página {catalog_page}/{page_count}")
             if next_button.button("→", help="Mais produtos", disabled=catalog_page >= page_count, key="orders.catalog.next"):
                 st.session_state["orders.catalog_page"] = catalog_page + 1
                 st.rerun(scope="fragment")
     subtotal = sum(_unit_price(products_by_id[item["product_id"]], item, addons_by_id) * item["quantity"]
                    for item in st.session_state.cart.values() if item["product_id"] in products_by_id)
-    discount = 0.0
-    total = subtotal - discount
     with summary:
         with st.container(key="order_summary_panel"):
             st.markdown("### Resumo do pedido")
@@ -379,9 +403,8 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                     continue
                 _render_cart_line(line_key, product, item, quick_mode, addons_by_id, active_addons)
             st.divider()
-            st.write(f"Subtotal · {currency(subtotal)}")
-            st.write(f"Descontos · {currency(discount)}")
-            st.markdown(f"### Total · {currency(total)}")
+            # Desconto é dado na comanda (com PIN do gerente), não no pedido: a linha fixa "R$ 0,00" saiu.
+            st.markdown(f"### Total · {currency(subtotal)}")
             table_options = [None, *range(1, table_count(session) + 1)]
             if quick_mode and locked_table_number is not None:
                 selected_comanda_id = locked_comanda.id if locked_comanda is not None else None
@@ -401,14 +424,10 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                     key="orders.comanda_target",
                 )
             if selected_comanda_id is not None:
-                customer = session.get(
-                    Customer,
-                    next(comanda.customer_id for comanda in open_comandas
-                         if comanda.id == selected_comanda_id),
-                )
                 selected_comanda = next(
                     comanda for comanda in open_comandas if comanda.id == selected_comanda_id
                 )
+                customer_label = customers_by_id.get(selected_comanda.customer_id, "")  # já carregado acima
                 table_label = (
                     f"Mesa {selected_comanda.table_number:02d}"
                     if selected_comanda.table_number is not None
@@ -416,7 +435,7 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                 )
                 st.caption(
                     f"Este pedido será somado à Comanda #{selected_comanda_id}"
-                    + (f" · {customer.name}" if customer else "")
+                    + (f" · {customer_label}" if customer_label else "")
                     + f" · {table_label}"
                     + " e enviado à cozinha como um novo lote."
                 )
@@ -463,9 +482,10 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                         "registrado com entrega imediata." if created.status == "Finalizado"
                         else "enviado para preparo."
                     )
-                    st.session_state["orders.last_ticket"] = build_kitchen_ticket_html(session, created)
+                    ticket = build_kitchen_ticket_html(session, created)  # monta uma vez (cada montagem consulta o banco)
+                    st.session_state["orders.last_ticket"] = ticket
                     if st.session_state.get("orders.auto_print", True):
-                        st.session_state["orders.print_now"] = build_kitchen_ticket_html(session, created, auto_print=True)
+                        st.session_state["orders.print_now"] = _with_auto_print(ticket)
                     st.session_state["orders.flash"] = (
                         f"Pedido #{created.id} {outcome}"
                         + table_suffix

@@ -7,7 +7,7 @@ from database.connection import Base
 from models.entities import Comanda, Product
 from pages.reports import _daily_sales_dataframe, _daily_sales_excel, _daily_sales_pdf
 from services.domain import close_comanda, create_order, open_cash, update_order_status
-from services.seed import seed_demo_data
+from tests.seed_data import seed_demo_data
 from utils.clock import local_today
 
 

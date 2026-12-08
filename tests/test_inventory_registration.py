@@ -16,7 +16,7 @@ def _inventory_app():
     from models.entities import Product, Stock
     from pages import inventory
     from services.domain import classify_products
-    from services.seed import seed_demo_data
+    from tests.seed_data import seed_demo_data
 
     @st.cache_resource
     def _engine():

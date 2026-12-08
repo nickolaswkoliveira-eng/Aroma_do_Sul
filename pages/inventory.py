@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 from pandas.io.formats.style import Styler
 
-from components.layout import flash, metric_card, section_heading
+from components.layout import flash, metric_card, section_heading, show_flash
 from database.connection import get_session
 from models.entities import Addon, Category, Product, Purchase, RecipeItem, Stock, StockMovement
 from services.stations import station_names
@@ -30,9 +30,22 @@ def _render_recipe_tab() -> None:
         session.close()
 
 
+def _usable_ingredients(session: Session, products: list[Product]) -> list[Product]:
+    """Ingredientes que a baixa consegue debitar: tudo, menos produto PREPARADO sem saldo próprio.
+
+    A baixa desce um único nível da ficha e debita o Stock do ingrediente; um preparado sem Stock
+    (o cadastro não cria) bloqueava a venda do produto com "Estoque insuficiente" para sempre.
+    """
+    kinds = classify_products(session, products)
+    with_stock = set(session.scalars(select(Stock.product_id)).all())
+    return [product for product in products if kinds[product.id] != KIND_PREPARED or product.id in with_stock]
+
+
 def _render_recipe_content(session: Session) -> None:
+    show_flash()  # o fragmento recarrega sozinho; o aviso do app.py só sairia no próximo rerun completo
     sellable = session.scalars(select(Product).where(Product.sale_price > 0).order_by(Product.name)).all()
-    ingredient_products = session.scalars(select(Product).where(Product.active.is_(True)).order_by(Product.name)).all()
+    active_products = session.scalars(select(Product).where(Product.active.is_(True)).order_by(Product.name)).all()
+    ingredient_products = _usable_ingredients(session, active_products)
     if not sellable or not ingredient_products:
         st.info("Cadastre produtos vendáveis e insumos antes de montar fichas técnicas.")
         return
@@ -60,6 +73,9 @@ def _render_recipe_content(session: Session) -> None:
         recipe_cost += recipe.quantity * ingredient.cost_price
         first, second = st.columns([5, 1])
         first.write(f"{quantity(recipe.quantity)} {ingredient.unit} · {ingredient.name}")
+        if ingredient.id not in ingredients_by_id and ingredient.active:  # ficha antiga com item preparado
+            first.warning(f"{ingredient.name} é preparado na hora e não tem estoque próprio: enquanto estiver "
+                          "nesta ficha, a venda será recusada. Remova e use os insumos dele.")
         if second.button("Remover", key=f"remove_recipe_{recipe.id}"):
             audit(session, "Item removido da ficha técnica", f"{sold_product.name} · {ingredient.name}", responsible)
             session.delete(recipe)
@@ -93,7 +109,7 @@ def _render_recipe_content(session: Session) -> None:
         audit(session, "Ficha técnica atualizada",
               f"{sold_product.name}: {recipe_quantity:g} {ingredient.unit} {ingredient.name}", responsible)
         session.commit()
-        st.toast("Ficha técnica atualizada.")
+        flash("Ficha técnica atualizada.", ":material/edit_note:")  # st.toast se perdia no rerun
         st.rerun(scope="fragment")
 
 
@@ -113,6 +129,18 @@ def _next_product_code(session: Session, prefix: str) -> str:
         if digits.isdigit():
             highest = max(highest, int(digits))
     return f"{prefix}{highest + 1:03d}"
+
+
+def _product_name_error(session: Session, name: str, product_id: int | None = None) -> str | None:
+    """Mesma regra no cadastro e na edição (a edição aceitava nome vazio ou repetido)."""
+    if not name:
+        return "Informe o nome."
+    clash = select(Product.id).where(func.lower(Product.name) == name.lower())
+    if product_id is not None:
+        clash = clash.where(Product.id != product_id)
+    if session.scalar(clash.limit(1)) is not None:
+        return "Já existe um produto com esse nome."
+    return None
 
 
 def _render_category_form(session: Session, responsible: str) -> None:
@@ -176,12 +204,11 @@ def _render_product_registration(session: Session, categories: list[Category], r
     if not submitted:
         return
     name, custom_code = name.strip(), custom_code.strip()
-    if not name:
-        st.error("Informe o nome.")
+    name_error = _product_name_error(session, name)
+    if name_error:
+        st.error(name_error)
     elif kind != KIND_SUPPLY and price <= 0:
         st.error("Informe o preço de venda.")
-    elif session.scalar(select(Product.id).where(func.lower(Product.name) == name.lower())):
-        st.error("Já existe um produto com esse nome.")
     elif custom_code and session.scalar(select(Product.id).where(Product.code == custom_code)):
         st.error("Este código já está em uso.")
     else:
@@ -254,6 +281,10 @@ def _render_product_edit(session: Session, categories: list[Category], responsib
                                           default=float(stock.minimum_quantity if stock else 0), min_value=0.0, step=1.0)
         active = persistent_checkbox("Produto ativo", key=f"{key}.active", default=product.active)
         if st.button("Salvar alterações", type="primary", key=f"{key}.submit"):
+            name_error = _product_name_error(session, name.strip(), product.id)
+            if name_error:
+                st.error(name_error)
+                return
             previous_cost, previous_sale = product.cost_price, product.sale_price
             product.name = name.strip()
             product.category_id = category_id
@@ -290,13 +321,18 @@ def _render_addons_tab(session: Session) -> None:
     supplies = session.scalars(select(Product).where(Product.sale_price <= 0, Product.active.is_(True))
                                .order_by(Product.name)).all()
     supplies_by_id = {product.id: product for product in supplies}
+    # Insumos já vinculados mas hoje inativos continuam conhecidos: antes a tabela mostrava "—" e salvar
+    # qualquer alteração do adicional apagava o vínculo sem aviso.
+    missing = {addon.ingredient_id for addon in addons if addon.ingredient_id} - set(supplies_by_id)
+    linked_by_id = {**supplies_by_id, **({product.id: product for product in session.scalars(
+        select(Product).where(Product.id.in_(missing)))} if missing else {})}
     none_label = "Nenhum (só cobra o preço)"
 
     if addons:
         st.dataframe([{
             "Adicional": addon.name, "Preço": currency(addon.price),
-            "Insumo consumido": (f"{quantity(addon.ingredient_quantity)} {supplies_by_id[addon.ingredient_id].unit} de "
-                                 f"{supplies_by_id[addon.ingredient_id].name}") if addon.ingredient_id in supplies_by_id else "—",
+            "Insumo consumido": (f"{quantity(addon.ingredient_quantity)} {linked_by_id[addon.ingredient_id].unit} de "
+                                 f"{linked_by_id[addon.ingredient_id].name}") if addon.ingredient_id in linked_by_id else "—",
             "Situação": "Ativo" if addon.active else "Inativo",
         } for addon in addons], width="stretch", hide_index=True)
     else:
@@ -337,15 +373,18 @@ def _render_addons_tab(session: Session) -> None:
             key = f"inventory.addon.edit.{addon.id}"
             new_price = st.number_input("Preço (R$)", min_value=0.0, step=0.5, format="%.2f",
                                         value=float(addon.price), key=f"{key}.price")
-            options = [none_label, *[f"{product.name} ({product.unit})" for product in supplies]]
-            current = next((f"{product.name} ({product.unit})" for product in supplies
-                            if product.id == addon.ingredient_id), none_label)
+            choices = list(supplies)
+            current_supply = linked_by_id.get(addon.ingredient_id)
+            if current_supply is not None and current_supply.id not in supplies_by_id:
+                choices.append(current_supply)  # mantém o vínculo atual mesmo com o insumo inativo
+            options = [none_label, *[f"{product.name} ({product.unit})" for product in choices]]
+            current = f"{current_supply.name} ({current_supply.unit})" if current_supply else none_label
             new_supply = st.selectbox("Insumo consumido", options, index=options.index(current), key=f"{key}.supply")
             new_amount = st.number_input("Quantidade por unidade", min_value=0.0, step=0.001, format="%.3f",
                                          value=float(addon.ingredient_quantity), key=f"{key}.amount")
             active = st.checkbox("Ativo (aparece no pedido)", value=addon.active, key=f"{key}.active")
             if st.button("Salvar adicional", type="primary", key=f"{key}.save"):
-                supply = next((product for product in supplies if f"{product.name} ({product.unit})" == new_supply), None)
+                supply = next((product for product in choices if f"{product.name} ({product.unit})" == new_supply), None)
                 if supply is not None and new_amount <= 0:
                     st.error("Informe a quantidade de insumo consumida por unidade.")
                 else:
@@ -435,14 +474,10 @@ def render(session: Session) -> None:
     section_heading("Estoque", "Visibilidade de saldo, custo e risco operacional")
     rows = session.execute(select(Product, Stock).join(Stock, Stock.product_id == Product.id).order_by(Product.name)).all()
     active_count = session.scalar(select(func.count(Product.id)).where(Product.active.is_(True))) or 0
-    attention_count = 0
-    critical_count = 0
-    inventory_value = 0.0
-    for product, stock in rows:
-        level = stock_level(stock.quantity, stock.minimum_quantity)
-        critical_count += int(level in ("Zerado", "Crítico"))
-        attention_count += int(level == "Atenção")
-        inventory_value += stock.quantity * product.cost_price
+    levels = {product.id: stock_level(stock.quantity, stock.minimum_quantity) for product, stock in rows}
+    critical_count = sum(level in ("Zerado", "Crítico") for level in levels.values())
+    attention_count = sum(level == "Atenção" for level in levels.values())
+    inventory_value = sum(stock.quantity * product.cost_price for product, stock in rows)
     kpis = st.columns(4)
     with kpis[0]: metric_card("Produtos ativos", str(active_count), "No catálogo", prominent=True)
     with kpis[1]: metric_card("Em atenção", str(attention_count), "Acima de 20% e abaixo de 50% do mínimo", prominent=True)
@@ -478,10 +513,10 @@ def render(session: Session) -> None:
             data = []
             kinds = classify_products(session, [product for product, _ in rows])
             for product, stock in rows:
-                level = stock_level(stock.quantity, stock.minimum_quantity)
                 data.append({"Código": product.code, "Produto": product.name, "Tipo": kinds[product.id],
                              "Estoque": f"{quantity(stock.quantity)} {product.unit}",
-                             "Mínimo": f"{quantity(stock.minimum_quantity)} {product.unit}", "Custo": currency(product.cost_price), "Nível": level})
+                             "Mínimo": f"{quantity(stock.minimum_quantity)} {product.unit}",
+                             "Custo": currency(product.cost_price), "Nível": levels[product.id]})
             query = persistent_text_input("Pesquisar estoque", key="inventory.search", placeholder="Produto ou código")
             table = pd.DataFrame(data)
             if query:
@@ -502,22 +537,23 @@ def render(session: Session) -> None:
                 return f"background-color: {healthy}; font-weight: 700"
             styled_table: Styler = table.style.apply(row_style, axis=1).map(status_style, subset=["Nível"])
             st.dataframe(styled_table, width="stretch", height=440, hide_index=True)
-            zero_count = sum(stock_level(stock.quantity, stock.minimum_quantity) == "Zerado"
-                             for _, stock in rows)
-            critical_count = sum(stock_level(stock.quantity, stock.minimum_quantity) == "Crítico"
-                                 for _, stock in rows)
+            zero_count = sum(level == "Zerado" for level in levels.values())
+            only_critical = sum(level == "Crítico" for level in levels.values())
             if zero_count:
                 st.error(f"{zero_count} item(ns) sem saldo. Confira antes de aceitar novos pedidos.")
-            elif critical_count:
-                st.warning(f"{critical_count} item(ns) abaixo de 20% do estoque mínimo.")
+            elif only_critical:
+                st.warning(f"{only_critical} item(ns) abaixo de 20% do estoque mínimo.")
         else:
             st.info("Cadastre produtos e insumos para iniciar o controle de estoque.")
-        movements = session.scalars(select(StockMovement).order_by(StockMovement.created_at.desc()).limit(30)).all()
+        # Join em vez de session.get por linha (até 30 consultas extras ao Supabase).
+        movements = session.execute(
+            select(StockMovement, Product.name).join(Product, Product.id == StockMovement.product_id)
+            .order_by(StockMovement.created_at.desc(), StockMovement.id.desc()).limit(30)).all()
         if movements:
             with st.expander("Histórico recente de movimentações"):
-                st.dataframe([{"Data e hora": date_time(movement.created_at), "Produto": session.get(Product, movement.product_id).name,
+                st.dataframe([{"Data e hora": date_time(movement.created_at), "Produto": name,
                                "Tipo": movement.movement_type, "Quantidade": quantity(movement.quantity), "Motivo": movement.reason}
-                              for movement in movements], width="stretch", hide_index=True)
+                              for movement, name in movements], width="stretch", hide_index=True)
     with tabs[1]:
         products = session.scalars(select(Product).order_by(Product.name)).all()
         if products:
@@ -528,8 +564,10 @@ def render(session: Session) -> None:
             product = products_by_id[product_id]
             movement_type = persistent_selectbox("Movimentação", ["Entrada", "Saída", "Ajuste", "Perda"],
                                                  key="inventory.movement.type", default="Entrada")
+            # Mínimo 0: "Ajuste" grava o saldo contado, que pode ser zero; nos demais tipos o serviço exige > 0.
             amount = persistent_number_input("Quantidade", key="inventory.movement.quantity", default=0.01,
-                                             min_value=0.01, step=1.0)
+                                             min_value=0.0, step=1.0,
+                                             help="No Ajuste, informe o saldo contado (pode ser 0).")
             reason = persistent_text_input("Motivo", key="inventory.movement.reason")
             if st.button("Registrar movimentação", type="primary", key="inventory.movement.submit"):
                 try:

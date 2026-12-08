@@ -18,7 +18,7 @@ def _commands_app():
 
     from database.connection import Base
     from services.domain import create_order, open_cash, update_order_status
-    from services.seed import seed_demo_data
+    from tests.seed_data import seed_demo_data
 
     @st.cache_resource
     def _engine():
@@ -58,7 +58,7 @@ def _purchase_app():
 
     from database.connection import Base
     from services.domain import create_order, open_cash, update_order_status
-    from services.seed import seed_demo_data
+    from tests.seed_data import seed_demo_data
 
     @st.cache_resource
     def _engine():
