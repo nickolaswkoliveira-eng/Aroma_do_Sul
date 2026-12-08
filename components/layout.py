@@ -191,35 +191,12 @@ def top_navigation(groups: dict[str, list[tuple[str, str]]], user_name: str,
                    mobile_destinations: Sequence[str] = (),
                    primary: Sequence[str] = (),
                    active_page: str = "Início") -> None:
-    """Navegação: módulos operacionais sempre visíveis + "Mais" no desktop/tablet; barra inferior no celular."""
-    group_items = [(label, items) for label, items in groups.items() if items]
-    group_destinations = {destination for _, items in group_items for _, destination in items}
-    with st.container(key="top_navigation"):
-        columns = st.columns([2.9, 1.05, *([1.3] * len(primary)), *([1.05] if group_items else []), 1.6],
-                             vertical_alignment="center")
-        with columns[0]:
-            brand_lockup()
-        with columns[1]:
-            _nav_button("Início", "Início", "nav", active_page, on_navigate)
-        for column, destination in zip(columns[2:2 + len(primary)], primary):
-            with column:
-                _nav_button(destination, destination, "nav", active_page, on_navigate)
-        if group_items:
-            with columns[-2]:
-                more_key = "nav_more_active" if active_page in group_destinations else "nav_more"
-                with st.container(key=more_key):
-                    with st.popover("Mais", icon=":material/menu:", use_container_width=True):
-                        for label, items in group_items:
-                            st.markdown(f'<div class="nav-group-label">{escape(label)}</div>', unsafe_allow_html=True)
-                            for item_label, destination in items:
-                                _nav_button(item_label, destination, "navmore", active_page, on_navigate)
-        with columns[-1]:
-            with st.popover(user_name, icon=":material/person:", use_container_width=True):
-                st.caption("Sessão ativa")
-                theme_selector("theme_selector")
-                if on_logout and st.button("Sair", key="logout_button", width="stretch"):
-                    on_logout()
+    """Navegação única em todas as larguras: barra superior (marca + perfil) e barra inferior com os módulos.
 
+    Antes havia um menu horizontal de desktop e este formato só no celular; o formato compacto foi adotado
+    em todas as telas por preferência do cliente. No desktop a barra inferior fica centralizada (theme.css).
+    """
+    group_destinations = {destination for items in groups.values() for _, destination in items}
     bottom_primary = list(primary)[:3]
     extra = [d for d in dict.fromkeys((
         *primary, *group_destinations, *mobile_destinations,
@@ -231,8 +208,8 @@ def top_navigation(groups: dict[str, list[tuple[str, str]]], user_name: str,
         with profile_column:
             with st.popover("", icon=":material/person:", use_container_width=True):
                 st.caption(user_name)
-                theme_selector("theme_selector_mobile")
-                if on_logout and st.button("Sair", key="mobile_logout_button", width="stretch"):
+                theme_selector("theme_selector")
+                if on_logout and st.button("Sair", key="logout_button", width="stretch"):
                     on_logout()
     with st.container(key="bottom_navigation"):
         slots = ["Início", *bottom_primary]

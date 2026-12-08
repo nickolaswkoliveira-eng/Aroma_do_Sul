@@ -92,14 +92,19 @@ class AppStateTests(unittest.TestCase):
         self.assertEqual(app.session_state["active_page"], "Pedidos")
         self.assertEqual(len(app.exception), 0)
 
-    def test_desktop_navigation_highlights_active_module(self):
+    def test_single_navigation_highlights_active_module(self):
         app_file = Path(__file__).resolve().parents[1] / "app.py"
         app = AppTest.from_file(str(app_file), default_timeout=30).run()
-        app.button(key="nav_Cozinha").click().run()
+        keys = {button.key for button in app.button}
+        self.assertFalse(any(str(key).startswith(("nav_", "navmore_")) for key in keys))  # sem menu duplicado
+        app.button(key="bnav_Cozinha").click().run()
         self.assertEqual(app.session_state["active_page"], "Cozinha")
         keys = {button.key for button in app.button}
-        self.assertIn("nav_active_Cozinha", keys)
-        self.assertNotIn("nav_Cozinha", keys)
+        self.assertIn("bnav_active_Cozinha", keys)
+        self.assertNotIn("bnav_Cozinha", keys)
+        app.session_state["active_page"] = "Caixa"                        # módulo que fica dentro de "Mais"
+        app.run()
+        self.assertIn("bnavmore_active_Caixa", {button.key for button in app.button})
         self.assertEqual(len(app.exception), 0)
 
     def test_home_action_opens_module_with_single_click(self):
