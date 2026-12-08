@@ -15,7 +15,7 @@ from services.kitchen_ticket import build_kitchen_ticket_html
 from utils.clock import day_range, local_today
 from utils.formatting import currency, date_time
 from utils.session_state import (
-    persist_value, persistent_selectbox, persistent_text_input,
+    PERSISTENT_WIDGETS, persist_value, persistent_selectbox, persistent_text_input,
     persistent_widget, persistent_toggle,
 )
 
@@ -231,7 +231,26 @@ def _render_order_builder(quick_mode: bool, locked_table_number: int | None) -> 
         session.close()
 
 
+CLEAR_CUSTOMER_FLAG = "orders.clear_customer"
+# LGPD (minimização): o telefone não é usado em nenhuma funcionalidade, então não é coletado.
+# Reative só quando houver finalidade definida (ex.: aviso por WhatsApp) e aviso de privacidade correspondente.
+COLLECT_CUSTOMER_PHONE = False
+CUSTOMER_FIELDS = ("orders.customer_name", "orders.customer_phone", "orders.notes")
+
+
+def _clear_customer_fields() -> None:
+    """Dados do cliente valem para um pedido só. Antes, nome e telefone ficavam preenchidos e o pedido seguinte
+    podia ser gravado em nome de outra pessoa (LGPD: exatidão e confidencialidade)."""
+    if not st.session_state.pop(CLEAR_CUSTOMER_FLAG, False):
+        return
+    durable = st.session_state.get(PERSISTENT_WIDGETS, {})
+    for key in CUSTOMER_FIELDS:
+        st.session_state.pop(key, None)
+        durable.pop(key, None)
+
+
 def _render_order_builder_content(session: Session, quick_mode: bool, locked_table_number: int | None) -> None:
+    _clear_customer_fields()
     flash = st.session_state.pop("orders.flash", None)
     if flash:
         st.success(flash)
@@ -462,7 +481,8 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                     phone = ""
                 else:
                     customer_name = st.text_input("Cliente (opcional)", **persistent_widget("orders.customer_name", ""))
-                    phone = st.text_input("Telefone (opcional)", **persistent_widget("orders.customer_phone", ""))
+                    phone = (st.text_input("Telefone (opcional)", **persistent_widget("orders.customer_phone", ""))
+                             if COLLECT_CUSTOMER_PHONE else "")
             notes_label = "Observações rápidas" if quick_mode else "Observações do pedido"
             notes = st.text_input(notes_label, **persistent_widget("orders.notes", ""))
             if st.button(
@@ -482,6 +502,8 @@ def _render_order_builder_content(session: Session, quick_mode: bool, locked_tab
                     for stale_key in [key for key in st.session_state
                                       if str(key).startswith(("orders.cart_note.", "orders.cart_addons."))]:
                         st.session_state.pop(stale_key, None)
+                    # Os campos já foram desenhados neste rerun; a limpeza acontece no início do próximo.
+                    st.session_state[CLEAR_CUSTOMER_FLAG] = True
                     table_suffix = f" · Mesa {created.table_number:02d}" if created.table_number is not None else ""
                     outcome = (
                         "registrado com entrega imediata." if created.status == "Finalizado"

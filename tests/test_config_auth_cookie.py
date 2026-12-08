@@ -30,12 +30,26 @@ class AuthCookieConfigTests(unittest.TestCase):
             {
                 "APP_ENV": "production",
                 "DATABASE_URL": "postgresql://user:pass@localhost:5432/postgres",
+                "MODO_HOMOLOGACAO": "false",
             },
             clear=True,
         ):
             config = _load_config()
         self.assertTrue(config.AUTH_COOKIE_SECURE)
         self.assertEqual(config.AUTH_COOKIE_NAME, "__Host-cafe_session")
+
+    def test_production_refuses_homologation_mode(self):
+        with patch.dict(
+            os.environ,
+            {
+                "APP_ENV": "production",
+                "DATABASE_URL": "postgresql://user:pass@localhost:5432/postgres",
+                "MODO_HOMOLOGACAO": "true",
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(ValueError, "MODO_HOMOLOGACAO"):
+                _load_config()
 
     def test_secure_prefix_requires_secure_cookie(self):
         with patch.dict(

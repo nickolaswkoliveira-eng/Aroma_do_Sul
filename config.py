@@ -82,6 +82,22 @@ if IS_PRODUCTION and not database_url_raw:
 
 DATABASE_URL = normalize_database_url(database_url_raw or DEFAULT_DATABASE_URL)
 DEMO_DATABASE_URL = os.getenv("DEMO_DATABASE_URL", DEFAULT_DEMO_DATABASE_URL)
+
+
+def homologation_guard(homologation: bool, production: bool, database_url: str) -> None:
+    """MODO_HOMOLOGACAO desliga o login e dá perfil de administrador a qualquer visitante.
+
+    Só é aceito em ambiente local com SQLite; num banco real (PostgreSQL/Supabase) ou com APP_ENV=production,
+    um erro de configuração exporia todos os dados publicamente. A inicialização é interrompida.
+    """
+    if homologation and (production or not database_url.startswith("sqlite")):
+        raise ValueError(
+            "MODO_HOMOLOGACAO=true desliga o login e só é permitido com SQLite local fora de produção. "
+            "Defina MODO_HOMOLOGACAO=false para usar este banco."
+        )
+
+
+homologation_guard(MODO_HOMOLOGACAO, IS_PRODUCTION, DATABASE_URL)
 AUTH_SESSION_TTL_DAYS = int(os.getenv("AUTH_SESSION_TTL_DAYS", "14"))
 if AUTH_SESSION_TTL_DAYS < 1:
     raise ValueError("AUTH_SESSION_TTL_DAYS deve ser maior que zero.")

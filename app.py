@@ -1,3 +1,6 @@
+import logging
+import secrets
+
 import streamlit as st
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -163,8 +166,10 @@ def main() -> None:
         else:
             st.error("Banco de dados indisponível ou protegido contra uma configuração insegura.")
             st.caption("As operações foram interrompidas para evitar perda ou gravação duplicada.")
-        with st.expander("Detalhes técnicos"):
-            st.code(str(error), language="text")
+        # O texto do erro pode trazer host, usuário do banco e SQL; esta tela aparece antes do login.
+        reference = secrets.token_hex(4).upper()
+        logging.getLogger(__name__).error("Falha ao abrir o banco [ref %s]: %s", reference, error)
+        st.caption(f"Código de referência para o suporte: {reference} (detalhes no log do servidor).")
         return
     try:
         if MODO_DEMONSTRACAO:

@@ -168,3 +168,19 @@ def init_database(demo: bool | None = None) -> None:
         )
     ModelsBase.metadata.create_all(bind=target_engine)
     _ensure_runtime_schema(target_engine)
+    _protect_new_tables(target_engine)
+
+
+def _protect_new_tables(target_engine) -> None:
+    """create_all pode criar tabelas novas sem RLS; fecha-as à Data API do Supabase (só PostgreSQL)."""
+    if target_engine.dialect.name != "postgresql":
+        return
+    from database.postgres_security import harden_public_schema, unprotected_tables
+
+    try:
+        with target_engine.begin() as connection:
+            if unprotected_tables(connection):
+                harden_public_schema(connection)
+    except Exception:
+        # Sem permissão para alterar a tabela não pode derrubar a operação; o aviso fica no log e no painel.
+        logging.getLogger(__name__).exception("Não foi possível ligar RLS nas tabelas novas.")
