@@ -205,8 +205,7 @@ def _generate_demo_data(session: Session) -> dict[str, int]:
             ))
 
     customers = [
-        Customer(name=name, phone=f"(11) 9{index:03d}-{index * 37 % 10000:04d}",
-                 notes=f"{DEMO_MARKER} · cliente recorrente")
+        Customer(name=name, phone=f"(11) 9{index:03d}-{index * 37 % 10000:04d}")
         for index, name in enumerate(CUSTOMER_NAMES, start=1)
     ]
     session.add_all(customers)

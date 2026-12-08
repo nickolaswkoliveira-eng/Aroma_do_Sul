@@ -14,6 +14,7 @@ from components.order_actions import cancel_button, render_cancel_dialog
 from database.connection import get_session
 from models.entities import Customer, Order, OrderItem, OrderItemAddon, Product
 from services.domain import UNDO_WINDOW_SECONDS, undo_order_status, update_order_status
+from services.privacy import is_anonymized
 from services.stations import resolve_station_name, station_names
 from utils.clock import day_range, local_now, local_today
 from utils.session_state import (
@@ -302,6 +303,8 @@ def _render_queue_content(session, responsible: str, station: str = ALL_STATIONS
     customer_ids = {order.customer_id for order in active if order.customer_id}
     customers = dict(session.execute(select(Customer.id, Customer.name).where(Customer.id.in_(customer_ids))).all()) \
         if customer_ids else {}
+    if st.session_state.get("kitchen.tv_mode"):
+        customers = {key: tv_display_name(name) for key, name in customers.items()}
 
     def belongs(order: Order) -> bool:
         return any(line.prepared and station in (ALL_STATIONS, line.station)
@@ -384,6 +387,14 @@ def _render_compact_status_live() -> None:
 def _preference(key: str, default):
     """Preferência da tela mesmo quando o toggle não foi desenhado neste rerun (Modo TV)."""
     return st.session_state.get(key, persistent_value(key, default))
+
+
+def tv_display_name(name: str) -> str:
+    """B3: a TV pode estar à vista do salão; basta o primeiro nome para chamar o cliente."""
+    if is_anonymized(name):
+        return ""
+    parts = (name or "").split()
+    return parts[0] if parts else ""
 
 
 def _leave_tv_mode() -> None:

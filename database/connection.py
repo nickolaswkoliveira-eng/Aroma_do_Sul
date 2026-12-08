@@ -108,14 +108,26 @@ def _ensure_runtime_schema(target_engine) -> None:
             "close_notes": "VARCHAR(200) DEFAULT ''",
         },
         "usuarios": {"must_change_password": "BOOLEAN NOT NULL DEFAULT FALSE"},
+        "auditoria_login": {"origin": "VARCHAR(16) NOT NULL DEFAULT ''"},
     }
     required_indexes = {
         "comandas": {"ix_comandas_table_number": "table_number"},
         "pedidos": {"ix_pedidos_table_number": "table_number"},
     }
+    # Colunas que saíram do modelo e ficaram NOT NULL sem valor padrão no banco: precisam sumir antes do
+    # primeiro INSERT do código novo (B4: clientes.notes, sem uso, removida por minimização da LGPD).
+    obsolete_columns = {"clientes": ("notes",)}
     with target_engine.begin() as connection:
         inspector = inspect(connection)
         tables = set(inspector.get_table_names())
+        for table, columns in obsolete_columns.items():
+            if table not in tables:
+                continue
+            existing_columns = {column["name"] for column in inspector.get_columns(table)}
+            for column_name in columns:
+                if column_name in existing_columns:
+                    connection.execute(text(f'ALTER TABLE "{table}" DROP COLUMN "{column_name}"'))
+        inspector = inspect(connection)
         for table, columns in required_columns.items():
             if table not in tables:
                 continue

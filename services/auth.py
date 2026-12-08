@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from config import AUTH_IDLE_TIMEOUT_HOURS, AUTH_SESSION_TTL_DAYS
-from models.entities import Audit, LoginAudit, Permission, Role, RolePermission, User, UserSession
+from models.entities import AppSetting, Audit, LoginAudit, Permission, Role, RolePermission, User, UserSession
 from utils.clock import local_now
 
 
@@ -37,7 +37,9 @@ ROLE_PERMISSIONS = {
 MAX_ACTIVE_SESSIONS_PER_USER = 4
 ACTIVITY_TOUCH_MINUTES = 5            # grava "última atividade" no máximo a cada 5 min (não a cada clique)
 FULL_NAME_MAX_LENGTH = 120
-MAX_LOGIN_FAILURES = 5
+MAX_LOGIN_FAILURES = 5                 # por usuário e origem
+MAX_LOGIN_FAILURES_ANY_ORIGIN = 20     # por usuário, somando todas as origens
+ORIGIN_SALT_SETTING = "login_origem_sal"
 LOGIN_LOCK_MINUTES = 15
 USERNAME_MAX_LENGTH = 80  # usuarios.username, auditoria_login.username e auditoria.responsible
 ADMIN_ROLE = "ADMINISTRADOR"
@@ -128,25 +130,55 @@ def can_access(session: Session, user: User, permission: str) -> bool:
     return permission_checker(session, user)(permission)
 
 
-def authenticate(session: Session, username: str, password: str) -> User | None:
+def _unknown_username_marker(username: str) -> str:
+    """B1: o texto digitado num usuário que não existe não é gravado (às vezes é a própria senha).
+
+    Fica só uma impressão curta, suficiente para contar tentativas repetidas do mesmo texto no bloqueio.
+    """
+    return "?" + hashlib.sha256(username.encode("utf-8")).hexdigest()[:16]
+
+
+def _origin_salt(session: Session) -> str:
+    setting = session.get(AppSetting, ORIGIN_SALT_SETTING)
+    if setting is None or not setting.value:
+        setting = AppSetting(key=ORIGIN_SALT_SETTING, value=secrets.token_hex(16))
+        session.add(setting)
+        session.flush()
+    return setting.value
+
+
+def login_origin(session: Session, ip_address: str | None) -> str:
+    """B2: origem do acesso como impressão com sal (o IP em si, dado pessoal, nunca é gravado)."""
+    if not ip_address:
+        return ""
+    digest = hashlib.sha256(f"{_origin_salt(session)}|{ip_address}".encode("utf-8")).hexdigest()
+    return digest[:16]
+
+
+def authenticate(session: Session, username: str, password: str, ip_address: str | None = None) -> User | None:
     username = (username or "").strip()[:USERNAME_MAX_LENGTH]
+    account = session.scalar(select(User).where(User.username == username)) if username else None
+    recorded_name = username if account is not None else _unknown_username_marker(username)
+    origin = login_origin(session, ip_address)
     cutoff = local_now() - timedelta(minutes=LOGIN_LOCK_MINUTES)
-    failed_attempts = session.scalar(select(func.count(LoginAudit.id)).where(
-        LoginAudit.username == username,
-        LoginAudit.success.is_(False),
-        LoginAudit.created_at >= cutoff,
-    )) or 0
-    if failed_attempts >= MAX_LOGIN_FAILURES:
+    recent_failures = (select(func.count(LoginAudit.id))
+                       .where(LoginAudit.username == recorded_name, LoginAudit.success.is_(False),
+                              LoginAudit.created_at >= cutoff))
+    # B2: o bloqueio normal vale por usuário E origem, para que alguém de fora não trave a conta de quem está no
+    # caixa errando senhas de propósito. Um teto maior por usuário, de qualquer origem, segura ataque distribuído.
+    from_this_origin = session.scalar(recent_failures.where(LoginAudit.origin == origin)) or 0
+    from_anywhere = session.scalar(recent_failures) or 0
+    if from_this_origin >= MAX_LOGIN_FAILURES or from_anywhere >= MAX_LOGIN_FAILURES_ANY_ORIGIN:
         raise ValueError(f"Muitas tentativas inválidas. Aguarde {LOGIN_LOCK_MINUTES} minutos antes de tentar novamente.")
 
-    user = session.scalar(select(User).where(User.username == username, User.active.is_(True))) if username else None
+    user = account if account is not None and account.active else None
     # Sempre roda o PBKDF2, exista o usuário ou não: o tempo de resposta não revela quem está cadastrado.
     password_ok = verify_password(password or "", user.password_hash if user else _DUMMY_PASSWORD_HASH)
     success = user is not None and password_ok
     if success and password_needs_rehash(user.password_hash):
         user.password_hash = hash_password(password)    # só aqui a senha em texto existe: migra o hash sem atrito
-    session.add(LoginAudit(username=username, success=success))
-    session.add(Audit(responsible=username or "DESCONHECIDO",
+    session.add(LoginAudit(username=recorded_name, success=success, origin=origin))
+    session.add(Audit(responsible=username if account is not None else "DESCONHECIDO",
                       action="Login realizado" if success else "Tentativa de login inválida"))
     session.commit()
     return user if success else None

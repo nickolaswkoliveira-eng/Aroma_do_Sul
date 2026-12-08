@@ -159,7 +159,8 @@ class Customer(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
     phone: Mapped[str] = mapped_column(String(30), default="")
-    notes: Mapped[str] = mapped_column(Text, default="")
+    # "notes" (anotações livres sobre o cliente) foi removida: não tinha uso e convidava a guardar dado
+    # desnecessário (LGPD, B4). O app apaga a coluna sozinho (database/connection.py) e a migração 0015 também.
 
 
 class Order(Base):
@@ -309,6 +310,8 @@ class LoginAudit(Base):
     username: Mapped[str] = mapped_column(String(80))
     success: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=local_now)
+    # Impressão com sal da origem (IP) da tentativa: permite bloquear por origem sem guardar o IP (B2).
+    origin: Mapped[str] = mapped_column(String(16), default="", server_default="")
 
 
 class BackupRun(Base):

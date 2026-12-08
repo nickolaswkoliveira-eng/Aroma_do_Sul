@@ -82,7 +82,6 @@ def anonymize_inactive_customers(session: Session, now: datetime, months: int = 
         for customer in session.scalars(select(Customer).where(Customer.id.in_(batch))):
             customer.name = f"{ANONYMIZED_PREFIX}{customer.id}"
             customer.phone = ""
-            customer.notes = ""
     return len(ids)
 
 

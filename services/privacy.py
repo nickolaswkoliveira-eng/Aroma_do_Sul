@@ -91,8 +91,8 @@ def export_customer_csv(session: Session, customer_id: int, responsible: str) ->
     ).all()
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";")
-    writer.writerow(["Cadastro", "Nome", "Telefone", "Anotações"])
-    writer.writerow([customer.id, customer.name, customer.phone or "", customer.notes or ""])
+    writer.writerow(["Cadastro", "Nome", "Telefone"])
+    writer.writerow([customer.id, customer.name, customer.phone or ""])
     writer.writerow([])
     writer.writerow(["Pedido", "Data e hora", "Mesa", "Situação", "Total do pedido", "Observação do pedido",
                      "Produto", "Quantidade", "Preço unitário", "Observação do item"])
@@ -130,7 +130,6 @@ def anonymize_customer(session: Session, customer_id: int, responsible: str) -> 
         session.execute(update(OrderItem).where(OrderItem.order_id.in_(order_ids)).values(notes=""))
     customer.name = f"{ANONYMIZED_PREFIX}{customer.id}"
     customer.phone = ""
-    customer.notes = ""
     audit(session, "Cliente anonimizado",
           f"Cliente #{customer.id}: nome, telefone e observações de {len(order_ids)} pedido(s) removidos", responsible)
     session.commit()

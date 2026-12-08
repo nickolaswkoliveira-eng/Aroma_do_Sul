@@ -58,6 +58,30 @@ Cada ação fica na auditoria (Configurações → Auditoria recente) com o núm
 Exemplos: vazamento do banco, aparelho perdido com sessão aberta, acesso indevido.
 
 1. **Contenha:** bloqueie usuários envolvidos (Usuários → Bloquear, que derruba as sessões), troque senhas e, se for o banco, troque a senha do banco no provedor.
-2. **Registre:** o que aconteceu, quando, quais dados e quantas pessoas. A auditoria e o histórico de login ajudam.
+2. **Registre:** o que aconteceu, quando, quais dados e quantas pessoas. Em **Configurações → Auditoria recente**, filtre por responsável e período e baixe o CSV do trecho investigado. Use o modelo abaixo.
 3. **Comunique** à ANPD e aos titulares afetados em até **3 dias úteis** quando houver risco ou dano relevante (Res. CD/ANPD 15/2024).
 4. **Responsável pela comunicação:** a gerência da loja.
+
+### Modelo de registro de incidente
+
+Guarde um registro por incidente, mesmo quando não houver comunicação à ANPD (Res. CD/ANPD 15/2024, art. 10). O prazo de guarda é de 5 anos.
+
+| Campo | Preencher |
+|---|---|
+| Data e hora em que foi percebido | |
+| Como foi percebido | |
+| O que aconteceu | |
+| Dados envolvidos (clientes, funcionários, quais campos) | |
+| Quantas pessoas, aproximadamente | |
+| Medidas de contenção tomadas e quando | |
+| Houve risco ou dano relevante? Por quê? | |
+| Comunicado à ANPD e aos titulares? Data e meio | |
+| Responsável pelo registro | |
+
+## 6. Pedido de acesso de funcionário
+
+Quando um funcionário pedir os registros sobre ele, use **Configurações → Auditoria recente**:
+1. Filtre pelo nome dele em "Responsável" e escolha o período.
+2. Baixe o CSV.
+
+O cadastro dele aparece em Usuários. Responda em até 15 dias.

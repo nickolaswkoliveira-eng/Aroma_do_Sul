@@ -76,7 +76,7 @@ class PrivacyServiceTests(unittest.TestCase):
         self.assertEqual(cleaned, 1)
         customer = self.session.get(Customer, self.ana.id)
         self.assertEqual(customer.name, f"{ANONYMIZED_PREFIX}{self.ana.id}")
-        self.assertEqual((customer.phone, customer.notes), ("", ""))
+        self.assertEqual(customer.phone, "")
         self.session.refresh(order)
         self.assertEqual(order.notes, "")
         self.assertEqual(float(order.total), 12)                                 # valor contábil intacto

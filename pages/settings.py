@@ -1,3 +1,6 @@
+import csv
+from datetime import datetime, time, timedelta
+import io
 import sqlite3
 
 import streamlit as st
@@ -373,6 +376,44 @@ def _render_data_reset(session) -> None:
             st.success(f"Limpeza concluída: {sum(removed.values())} registros removidos.")
 
 
+AUDIT_ALL = "Todos"
+AUDIT_EXPORT_LIMIT = 5000
+
+
+def _render_audit_filters(session) -> list:
+    """B5: filtro por responsável e período, para pedidos de acesso de funcionários e apuração de incidentes."""
+    responsibles = [AUDIT_ALL, *session.scalars(select(Audit.responsible).distinct().order_by(Audit.responsible))]
+    who_column, start_column, end_column = st.columns([2, 1, 1])
+    who = who_column.selectbox("Responsável", responsibles, key="settings.audit.who")
+    start = start_column.date_input("De", value=None, format="DD/MM/YYYY", key="settings.audit.start")
+    end = end_column.date_input("Até", value=None, format="DD/MM/YYYY", key="settings.audit.end")
+    conditions = []
+    if who and who != AUDIT_ALL:
+        conditions.append(Audit.responsible == who)
+    if start:
+        conditions.append(Audit.created_at >= datetime.combine(start, time.min))
+    if end:
+        conditions.append(Audit.created_at < datetime.combine(end + timedelta(days=1), time.min))
+    signature = (who, start, end)
+    if st.session_state.get("settings.audit.signature") != signature:   # filtro novo começa na página 1
+        st.session_state["settings.audit.signature"] = signature
+        st.session_state["settings.audit_page"] = 1
+        persist_value("settings.audit_page", 1)
+    return conditions
+
+
+def _render_audit_export(session, conditions: list, total: int) -> None:
+    rows = session.scalars(select(Audit).where(*conditions).order_by(Audit.created_at)
+                           .limit(AUDIT_EXPORT_LIMIT)).all()
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";")
+    writer.writerow(["Data e hora", "Responsável", "Ação", "Detalhes"])
+    writer.writerows([date_time(row.created_at), row.responsible, row.action, row.details] for row in rows)
+    st.download_button(f"Baixar registros filtrados (CSV, {min(total, AUDIT_EXPORT_LIMIT)})",
+                       buffer.getvalue().encode("utf-8-sig"), file_name="auditoria-filtrada.csv",
+                       mime="text/csv", icon=":material/download:", key="settings.audit.export")
+
+
 def render(session) -> None:
     section_heading("Configurações", "Parâmetros gerais do ambiente")
     if st.session_state.get("current_role") not in {"ADMINISTRADOR", "GERENTE"}:
@@ -501,15 +542,18 @@ def render(session) -> None:
     _render_privacy(session)
     _render_data_reset(session)
     st.subheader("Auditoria recente")
+    conditions = _render_audit_filters(session)
     page_size = 15
-    total = session.scalar(select(func.count(Audit.id))) or 0
+    total = session.scalar(select(func.count(Audit.id)).where(*conditions)) or 0
     page_count = max(1, (total + page_size - 1) // page_size)
     current_page = min(int(st.session_state.get("settings.audit_page", 1)), page_count)
     if current_page != st.session_state.get("settings.audit_page", 1):
         st.session_state["settings.audit_page"] = current_page
         persist_value("settings.audit_page", current_page)
-    rows = session.scalars(select(Audit).order_by(Audit.created_at.desc())
+    rows = session.scalars(select(Audit).where(*conditions).order_by(Audit.created_at.desc())
                            .offset((current_page - 1) * page_size).limit(page_size)).all()
+    if rows and conditions:
+        _render_audit_export(session, conditions, total)
     if rows:
         st.dataframe([{"Data e hora": date_time(row.created_at), "Responsável": row.responsible,
                        "Ação": row.action, "Detalhes": row.details} for row in rows],

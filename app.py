@@ -58,7 +58,7 @@ def _login_form(session, login_slot):
     password = st.text_input("Senha", type="password")
     if st.button("Entrar", type="primary", width="stretch", key="auth.login.submit"):
         try:
-            user = authenticate(session, username, password)
+            user = authenticate(session, username, password, getattr(st.context, "ip_address", None))
             if user:
                 st.session_state.user_id = user.id
                 headers = getattr(st.context, "headers", None)
