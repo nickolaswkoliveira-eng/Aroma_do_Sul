@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from components.layout import flash, section_heading
 from config import (
-    APP_TIMEZONE, BACKUP_DIRECTORY, BACKUP_RETENTION_COUNT, DATABASE_URL,
+    APP_NAME, APP_TIMEZONE, BACKUP_DIRECTORY, BACKUP_RETENTION_COUNT, DATABASE_URL,
     DEMO_DATABASE_URL, MODULO_DRE, MODULO_FINANCEIRO, MODULO_INTELIGENCIA,
     MODULO_CARDAPIO_QR, MODULO_NFE, MODULO_USUARIOS, MODULO_WHATSAPP, MODO_HOMOLOGACAO,
     MODO_DEMONSTRACAO,
@@ -15,6 +15,7 @@ from database.connection import demo_engine, engine
 from models.entities import Audit, Category, DemoRecord, Order, Product, Station, User
 from services.auth import verify_password
 from services.manager_pin import has_manager_pin, set_manager_pin
+from services.privacy_notice import CONTACT_MAX_LENGTH, customer_notice, privacy_contact, set_privacy_contact
 from services.stations import add_station, product_counts_by_station, rename_station, set_station_active
 from services.tables import MAX_TABLE_COUNT, set_table_count, table_count
 from services.data_reset import (
@@ -266,6 +267,36 @@ def _render_manager_pin(session) -> None:
             st.rerun()
 
 
+def _render_privacy(session) -> None:
+    st.subheader("Privacidade (LGPD)")
+    contact = privacy_contact(session)
+    if not contact:
+        st.warning("Defina o canal de privacidade: é por ele que clientes e funcionários pedem acesso, correção "
+                   "ou exclusão dos próprios dados (LGPD, art. 41).")
+    with st.expander("Canal de contato e aviso para clientes", expanded=not contact):
+        st.caption("E-mail, telefone ou WhatsApp da loja para assuntos de dados pessoais. Aparece no aviso de "
+                   "privacidade da tela de login e no aviso para clientes.")
+        wanted = st.text_input("Canal de privacidade", value=contact, max_chars=CONTACT_MAX_LENGTH,
+                               placeholder="Ex.: privacidade@sualoja.com.br ou (11) 0000-0000",
+                               key=f"settings.privacy_contact.{contact}")
+        if wanted.strip() != contact and st.button("Salvar canal", key="settings.privacy_contact.save"):
+            try:
+                set_privacy_contact(session, wanted, st.session_state.get("acting_user", "SISTEMA_HOMOLOGACAO"))
+            except ValueError as error:
+                session.rollback()
+                st.error(str(error))
+            else:
+                flash("Canal de privacidade salvo.", ":material/shield_person:")
+                st.rerun()
+        notice = customer_notice(APP_NAME, contact)
+        st.markdown("**Aviso para clientes** · imprima e deixe visível no balcão ou no cardápio.")
+        with st.container(border=True):
+            st.markdown(notice)
+        st.download_button("Baixar aviso para imprimir", notice.encode("utf-8"),
+                           file_name="aviso-de-privacidade.md", mime="text/markdown",
+                           icon=":material/download:", key="settings.privacy_notice_download")
+
+
 def _render_data_reset(session) -> None:
     if st.session_state.get("current_role") != "ADMINISTRADOR":
         return
@@ -445,6 +476,7 @@ def render(session) -> None:
     _render_stations(session)
     _render_tables_setting(session)
     _render_manager_pin(session)
+    _render_privacy(session)
     _render_data_reset(session)
     st.subheader("Auditoria recente")
     page_size = 15

@@ -2,7 +2,9 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pages import cash, commands, dashboard, finance, intelligence, inventory, kitchen, orders, reports, settings, users
+from pages import (
+    cash, commands, customers, dashboard, finance, intelligence, inventory, kitchen, orders, reports, settings, users,
+)
 
 # Módulos operacionais: sempre visíveis na barra principal (na ordem do atendimento).
 PRIMARY_MODULES = ("Pedidos", "Comandas", "Cozinha", "Caixa", "Estoque")
@@ -28,6 +30,8 @@ MODULES: dict[str, Module] = {
     "Caixa": Module(cash.render, "cash", ":material/payments:", "Abertura, movimentos e fechamento do turno."),
     "Relatórios": Module(reports.render, "reports", ":material/bar_chart:", "Vendas, produtos, DRE e fluxo de caixa."),
     "Central de Inteligência": Module(intelligence.render, "intelligence", ":material/psychology:", "Insights automáticos sobre a operação."),
+    "Clientes": Module(customers.render, "customers", ":material/badge:",
+                       "Consultar, corrigir, exportar ou anonimizar dados de clientes (LGPD)."),
     "Configurações": Module(settings.render, "settings", ":material/settings:", "Ambiente, módulos e preferências."),
 }
 FINANCE_MODULE = Module(finance.render, "finance", ":material/account_balance_wallet:", "Contas, compromissos e projeções financeiras.")
@@ -69,7 +73,7 @@ def navigation_layout(visible: dict[str, Module]) -> tuple[list[str], dict[str, 
         return [(name, name) for name in names if name in visible]
 
     groups = {
-        "Gestão": items("Visão geral", "Relatórios", "Financeiro"),
+        "Gestão": items("Visão geral", "Relatórios", "Financeiro", "Clientes"),
         "Inteligência": items("Central de Inteligência"),
         "Configurações": items("Configurações", "Usuários"),
     }

@@ -28,6 +28,7 @@ ROLE_PERMISSIONS = {
         "finance",
         "intelligence",
         "settings",
+        "customers",
     ],
     "CAIXA": ["orders", "orders:create", "orders:update", "cash", "reports", "basic_reports"],
     "ATENDENTE": ["orders", "orders:create", "orders:update", "kitchen:view"],

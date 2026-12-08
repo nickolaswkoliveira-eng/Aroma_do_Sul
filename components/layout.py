@@ -171,7 +171,7 @@ NAV_ICONS = {
     "Cozinha": ":material/restaurant:", "Caixa": ":material/payments:", "Estoque": ":material/inventory_2:",
     "Visão geral": ":material/monitoring:", "Relatórios": ":material/bar_chart:",
     "Financeiro": ":material/account_balance_wallet:", "Central de Inteligência": ":material/psychology:",
-    "Configurações": ":material/settings:", "Usuários": ":material/person:",
+    "Configurações": ":material/settings:", "Usuários": ":material/person:", "Clientes": ":material/badge:",
 }
 
 

@@ -15,6 +15,7 @@ from database.connection import get_session, init_database
 from models.entities import Role, User
 from pages import commands, dashboard
 from pages.registry import enabled_modules, navigation_layout, visible_modules
+from services.privacy_notice import privacy_contact, staff_notice
 from services.stations import ensure_default_stations
 from services.tables import table_count
 from services.auth import (
@@ -83,8 +84,22 @@ def _login(session):
             login_hero()
         with form_column:
             with st.container(key="login_card"):
-                return _login_form(session, login_slot)
+                logged_in = _login_form(session, login_slot)
+                if not logged_in:
+                    _privacy_link(session)
+                return logged_in
     return False
+
+
+@st.dialog("Aviso de privacidade", width="large")
+def _privacy_dialog(text: str) -> None:
+    st.markdown(text)
+
+
+def _privacy_link(session) -> None:
+    """LGPD art. 9º: quem usa o sistema é informado do que é registrado antes de entrar."""
+    if st.button("Aviso de privacidade", icon=":material/shield_person:", type="tertiary", key="auth.privacy"):
+        _privacy_dialog(staff_notice(APP_NAME, privacy_contact(session)))
 
 
 def _navigate(destination: str) -> None:
